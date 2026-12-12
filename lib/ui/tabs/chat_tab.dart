@@ -1,0 +1,890 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+
+import '../../core/ai/prompt_builder.dart';
+import '../../data/catalog/model_catalog.dart';
+import '../../data/models/entities.dart';
+import '../../state/app_providers.dart';
+import '../widgets/milestone_card.dart';
+import '../widgets/nimo_toast.dart';
+
+class ChatTab extends ConsumerStatefulWidget {
+  const ChatTab({super.key});
+
+  @override
+  ConsumerState<ChatTab> createState() => _ChatTabState();
+}
+
+class _ChatTabState extends ConsumerState<ChatTab> {
+  final TextEditingController _inputController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  final SpeechToText _speech = SpeechToText();
+  bool _isListening = false;
+
+  @override
+  void dispose() {
+    _inputController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggleMic() async {
+    if (_isListening) {
+      await _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+
+    final available = await _speech.initialize(
+      onError: (_) {
+        if (mounted) setState(() => _isListening = false);
+      },
+      onStatus: (status) {
+        if (status == 'done' && mounted) {
+          setState(() => _isListening = false);
+        }
+      },
+    );
+
+    if (!available) {
+      ref.read(toastProvider.notifier).show(
+        'Voice input is not available on this device.',
+        kind: NimoToastKind.warning,
+      );
+      return;
+    }
+
+    setState(() => _isListening = true);
+    await _speech.listen(
+      onResult: (result) {
+        if (!mounted) return;
+        setState(() {
+          _inputController.text = result.recognizedWords;
+          _inputController.selection = TextSelection.fromPosition(
+            TextPosition(offset: _inputController.text.length),
+          );
+        });
+      },
+    );
+  }
+
+  void _submit() {
+    final text = _inputController.text.trim();
+    if (text.isEmpty) return;
+    HapticFeedback.lightImpact();
+    _inputController.clear();
+    ref.read(workspaceProvider.notifier).sendPrompt(text);
+    _scrollToBottom();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ws = ref.watch(workspaceProvider);
+    final strings = ref.watch(stringsProvider);
+    final scheme = Theme.of(context).colorScheme;
+
+    return Container(
+      color: scheme.surfaceContainerLowest,
+      child: Column(
+        children: [
+        Expanded(
+          child: ws.messages.isEmpty
+              ? _EmptyWorkspaceState(
+                  mode: ws.assistantMode,
+                  headline: strings.emptyHeadline,
+                  subhead: strings.emptySubhead,
+                  onStarterTap: (s) {
+                    HapticFeedback.selectionClick();
+                    ref.read(workspaceProvider.notifier).launchStarterApp(s);
+                  },
+                  onQuickPrompt: (prompt, mode) {
+                    HapticFeedback.lightImpact();
+                    ref
+                        .read(workspaceProvider.notifier)
+                        .sendPrompt(prompt, overrideMode: mode);
+                    _scrollToBottom();
+                  },
+                )
+              : ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  itemCount: ws.messages.length,
+                  itemBuilder: (ctx, index) {
+                    final msg = ws.messages[index];
+                    final isLast = index == ws.messages.length - 1;
+                    return _MessageBubble(
+                      message: msg,
+                      isStreamingLast: isLast && ws.isGenerating,
+                      isBuilderTurn: ws.isBuilderTurn,
+                      isGeneratingAny: ws.isGenerating,
+                      activeFile: ws.activeStreamingFile,
+                      activeLines: ws.activeStreamingLines,
+                      completedFiles: ws.completedStreamingFiles,
+                      onOpenPreview: () =>
+                          ref.read(workspaceProvider.notifier).selectTab(2),
+                      onOpenCode: () =>
+                          ref.read(workspaceProvider.notifier).selectTab(1),
+                      onFollowUpTap: (chip) {
+                        HapticFeedback.lightImpact();
+                        ref
+                            .read(workspaceProvider.notifier)
+                            .sendPrompt(chip, overrideMode: AssistantMode.builder);
+                      },
+                      onCopy: () async {
+                        await Clipboard.setData(ClipboardData(text: msg.content));
+                        if (!mounted) return;
+                        ref.read(toastProvider.notifier).show(
+                          'Response copied',
+                          kind: NimoToastKind.success,
+                        );
+                      },
+                      onRegenerate: () {
+                        HapticFeedback.selectionClick();
+                        ref
+                            .read(workspaceProvider.notifier)
+                            .regenerateFor(msg.id);
+                      },
+                    );
+                  },
+                ),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      _ModePillToggle(
+                        mode: ws.assistantMode,
+                        chatLabel: strings.chatModeLabel,
+                        builderLabel: strings.builderModeLabel,
+                        disabled: ws.isGenerating,
+                        onChanged: (next) {
+                          HapticFeedback.selectionClick();
+                          ref
+                              .read(workspaceProvider.notifier)
+                              .setAssistantMode(next);
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          ws.assistantMode == AssistantMode.chat
+                              ? 'Quick local answers'
+                              : 'Creates offline app files',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: ws.isGenerating ? null : _toggleMic,
+                        tooltip: 'Voice input',
+                        icon: FaIcon(
+                          _isListening
+                              ? FontAwesomeIcons.microphoneLines
+                              : FontAwesomeIcons.microphone,
+                          size: 16,
+                          color: _isListening
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      Expanded(
+                        child: TextField(
+                          controller: _inputController,
+                          minLines: 1,
+                          maxLines: 4,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) {
+                            if (!ws.isGenerating) _submit();
+                          },
+                          decoration: InputDecoration(
+                            hintText: ws.assistantMode == AssistantMode.builder
+                                ? strings.inputHint
+                                : strings.chatInputHint,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            filled: false,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 8,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      if (ws.isGenerating)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: scheme.error,
+                            foregroundColor: scheme.onError,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                          ),
+                          onPressed: () => ref
+                              .read(workspaceProvider.notifier)
+                              .stopGeneration(),
+                          icon: const FaIcon(FontAwesomeIcons.stop, size: 12),
+                          label: Text(strings.stop),
+                        )
+                      else
+                        IconButton.filled(
+                          onPressed: _submit,
+                          tooltip: strings.send,
+                          icon: const FaIcon(
+                            FontAwesomeIcons.paperPlane,
+                            size: 14,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModePillToggle extends StatelessWidget {
+  const _ModePillToggle({
+    required this.mode,
+    required this.chatLabel,
+    required this.builderLabel,
+    required this.disabled,
+    required this.onChanged,
+  });
+
+  final AssistantMode mode;
+  final String chatLabel;
+  final String builderLabel;
+  final bool disabled;
+  final ValueChanged<AssistantMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: scheme.surface.withValues(alpha: 0.75),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _ModeOption(
+            label: chatLabel,
+            icon: FontAwesomeIcons.comments,
+            selected: mode == AssistantMode.chat,
+            onTap: disabled ? null : () => onChanged(AssistantMode.chat),
+          ),
+          _ModeOption(
+            label: builderLabel,
+            icon: FontAwesomeIcons.hammer,
+            selected: mode == AssistantMode.builder,
+            onTap: disabled ? null : () => onChanged(AssistantMode.builder),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeOption extends StatelessWidget {
+  const _ModeOption({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final FaIconData icon;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? scheme.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FaIcon(
+              icon,
+              size: 11,
+              color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyWorkspaceState extends StatelessWidget {
+  const _EmptyWorkspaceState({
+    required this.mode,
+    required this.headline,
+    required this.subhead,
+    required this.onStarterTap,
+    required this.onQuickPrompt,
+  });
+
+  final AssistantMode mode;
+  final String headline;
+  final String subhead;
+  final ValueChanged<StarterAppTemplate> onStarterTap;
+  final void Function(String prompt, AssistantMode mode) onQuickPrompt;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isBuilder = mode == AssistantMode.builder;
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 180),
+      child: ListView(
+        key: ValueKey(mode),
+        padding: const EdgeInsets.fromLTRB(18, 22, 18, 18),
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: scheme.primaryContainer,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Center(
+                child: FaIcon(
+                  isBuilder
+                      ? FontAwesomeIcons.hammer
+                      : FontAwesomeIcons.wandMagicSparkles,
+                  size: 18,
+                  color: scheme.onPrimaryContainer,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            isBuilder ? headline : 'Ask anything offline',
+            style: Theme.of(
+              context,
+            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            isBuilder
+                ? subhead
+                : 'Chat normally with your local model, or switch to Builder anytime to generate apps.',
+            style: Theme.of(
+              context,
+            ).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 20),
+          if (!isBuilder) ...[
+            _QuickPromptCard(
+              icon: FontAwesomeIcons.handSparkles,
+              title: 'Say hi & check active model',
+              prompt: 'Hi! Confirm you are running offline and tell me what you can help with.',
+              onTap: (p) => onQuickPrompt(p, AssistantMode.chat),
+            ),
+            _QuickPromptCard(
+              icon: FontAwesomeIcons.lightbulb,
+              title: 'Brainstorm 3 tiny app ideas',
+              prompt: 'Give me 3 simple offline mobile app ideas I can build today.',
+              onTap: (p) => onQuickPrompt(p, AssistantMode.chat),
+            ),
+            _QuickPromptCard(
+              icon: FontAwesomeIcons.code,
+              title: 'Explain Flutter vs HTML preview',
+              prompt: 'Briefly explain how Nimo AI previews web apps offline.',
+              onTap: (p) => onQuickPrompt(p, AssistantMode.chat),
+            ),
+          ] else ...[
+            Text(
+              'INSTANT PLAYABLE STARTERS',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                letterSpacing: 0.9,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 108,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: ModelCatalog.starterApps.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (ctx, idx) {
+                  final starter = ModelCatalog.starterApps[idx];
+                  return SizedBox(
+                    width: 210,
+                    child: Card(
+                      margin: EdgeInsets.zero,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(18),
+                        onTap: () => onStarterTap(starter),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  FaIcon(
+                                    FontAwesomeIcons.play,
+                                    size: 12,
+                                    color: scheme.primary,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      starter.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                starter.subtitle,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'QUICK BUILD PROMPTS',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                letterSpacing: 0.9,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ActionChip(
+                  avatar: const FaIcon(FontAwesomeIcons.bolt, size: 12),
+                  label: const Text('Habit Tracker'),
+                  onPressed: () => onQuickPrompt(
+                    'Create a calm Habit Streak Tracker web app with daily check-ins saved offline.',
+                    AssistantMode.builder,
+                  ),
+                ),
+                ActionChip(
+                  avatar: const FaIcon(FontAwesomeIcons.calculator, size: 12),
+                  label: const Text('Tip Splitter'),
+                  onPressed: () => onQuickPrompt(
+                    'Build a sleek bill & tip splitter web app for mobile screens.',
+                    AssistantMode.builder,
+                  ),
+                ),
+                ActionChip(
+                  avatar: const FaIcon(FontAwesomeIcons.android, size: 12),
+                  label: const Text('Kotlin Counter'),
+                  onPressed: () => onQuickPrompt(
+                    'Create a simple Kotlin Jetpack Compose counter app with a reset button.',
+                    AssistantMode.builder,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickPromptCard extends StatelessWidget {
+  const _QuickPromptCard({
+    required this.icon,
+    required this.title,
+    required this.prompt,
+    required this.onTap,
+  });
+
+  final FaIconData icon;
+  final String title;
+  final String prompt;
+  final ValueChanged<String> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: ListTile(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          leading: CircleAvatar(
+            radius: 16,
+            backgroundColor: scheme.primaryContainer,
+            child: FaIcon(
+              icon,
+              size: 13,
+              color: scheme.onPrimaryContainer,
+            ),
+          ),
+          title: Text(
+            title,
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+          ),
+          trailing: FaIcon(
+            FontAwesomeIcons.arrowRight,
+            size: 12,
+            color: scheme.onSurfaceVariant,
+          ),
+          onTap: () => onTap(prompt),
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageBubble extends StatelessWidget {
+  const _MessageBubble({
+    required this.message,
+    required this.isStreamingLast,
+    required this.isBuilderTurn,
+    required this.isGeneratingAny,
+    required this.activeFile,
+    required this.activeLines,
+    required this.completedFiles,
+    required this.onOpenPreview,
+    required this.onOpenCode,
+    required this.onFollowUpTap,
+    required this.onCopy,
+    required this.onRegenerate,
+  });
+
+  final ChatMessage message;
+  final bool isStreamingLast;
+  final bool isBuilderTurn;
+  final bool isGeneratingAny;
+  final String? activeFile;
+  final int activeLines;
+  final List<String> completedFiles;
+  final VoidCallback onOpenPreview;
+  final VoidCallback onOpenCode;
+  final ValueChanged<String> onFollowUpTap;
+  final VoidCallback onCopy;
+  final VoidCallback onRegenerate;
+
+  @override
+  Widget build(BuildContext context) {
+    final isUser = message.role == 'user';
+    final scheme = Theme.of(context).colorScheme;
+
+    if (isUser) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 12, left: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+          decoration: BoxDecoration(
+            color: scheme.primary,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Text(
+            message.content,
+            style: TextStyle(color: scheme.onPrimary),
+          ),
+        ),
+      );
+    }
+
+    final showMilestone =
+        (isStreamingLast && isBuilderTurn) || message.writtenFiles.isNotEmpty;
+    final steps = _buildMilestoneSteps();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14, right: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (message.content.isNotEmpty)
+            SelectableText(
+              message.content,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                height: 1.45,
+              ),
+            )
+          else if (isStreamingLast && activeFile == null)
+            Row(
+              children: [
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  isBuilderTurn
+                      ? 'Thinking through your idea…'
+                      : 'Thinking…',
+                ),
+              ],
+            ),
+          if (showMilestone)
+            LiveMilestoneCard(
+              steps: steps,
+              isComplete:
+                  !isStreamingLast && message.status == MessageStatus.complete,
+              onOpenPreview: onOpenPreview,
+              onOpenCode: message.writtenFiles.isNotEmpty ? onOpenCode : null,
+            ),
+          if (!isStreamingLast &&
+              (message.responseTimeMs != null ||
+                  message.content.isNotEmpty)) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              children: [
+                if (message.responseTimeMs != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FaIcon(
+                        FontAwesomeIcons.stopwatch,
+                        size: 11,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        _formatResponseTime(
+                          message.responseTimeMs!,
+                          message.firstTokenMs,
+                        ),
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                if (message.content.isNotEmpty)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: onCopy,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FaIcon(
+                            FontAwesomeIcons.copy,
+                            size: 11,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Copy',
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelSmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (!isGeneratingAny)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: onRegenerate,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FaIcon(
+                            FontAwesomeIcons.rotateRight,
+                            size: 11,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Retry',
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelSmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (!isStreamingLast && message.followUpChips.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: message.followUpChips.map((chip) {
+                return ActionChip(
+                  avatar: FaIcon(
+                    FontAwesomeIcons.wandMagicSparkles,
+                    size: 11,
+                    color: scheme.primary,
+                  ),
+                  label: Text(chip),
+                  onPressed: () => onFollowUpTap(chip),
+                );
+              }).toList(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  List<MilestoneStep> _buildMilestoneSteps() {
+    final steps = <MilestoneStep>[
+      const MilestoneStep(label: 'Understanding your idea', isDone: true),
+    ];
+
+    final filesToShow = isStreamingLast
+        ? {...completedFiles, ?activeFile}.toList()
+        : message.writtenFiles;
+
+    for (final file in filesToShow) {
+      final isActive = isStreamingLast && file == activeFile;
+      steps.add(
+        MilestoneStep(
+          label: isActive
+              ? 'Writing $file ($activeLines lines)…'
+              : 'Wrote $file',
+          isDone: !isActive,
+          isActive: isActive,
+        ),
+      );
+    }
+
+    if (!isStreamingLast && message.status == MessageStatus.complete) {
+      steps.add(const MilestoneStep(label: 'App ready!', isDone: true));
+    } else if (message.status == MessageStatus.stopped) {
+      steps.add(const MilestoneStep(label: 'Stopped by user', isDone: true));
+    }
+    return steps;
+  }
+
+  String _formatResponseTime(int totalMs, int? firstTokenMs) {
+    String fmt(int ms) {
+      if (ms < 1000) return '${ms}ms';
+      return '${(ms / 1000).toStringAsFixed(1)}s';
+    }
+
+    if (firstTokenMs != null && firstTokenMs > 0) {
+      return '${fmt(totalMs)} • 1st token ${fmt(firstTokenMs)}';
+    }
+    return fmt(totalMs);
+  }
+}

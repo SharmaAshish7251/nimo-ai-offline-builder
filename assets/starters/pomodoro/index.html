@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pomodoro Focus</title>
+  <style>
+    :root {
+      --nimo-accent: #6366F1;
+      --bg: #F8FAFC;
+      --surface: #FFFFFF;
+      --text: #0F172A;
+      --muted: #64748B;
+      --border: #E2E8F0;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #090D16;
+        --surface: #111827;
+        --text: #F8FAFC;
+        --muted: #94A3B8;
+        --border: #1F2937;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+    }
+    .panel {
+      width: 100%;
+      max-width: 380px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 28px;
+      padding: 28px 22px;
+      text-align: center;
+    }
+    .modes {
+      display: inline-flex;
+      background: var(--bg);
+      padding: 4px;
+      border-radius: 14px;
+      margin-bottom: 24px;
+      gap: 4px;
+    }
+    .mode {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mode.active {
+      background: var(--nimo-accent);
+      color: #fff;
+    }
+    .clock {
+      font-size: 4rem;
+      font-weight: 800;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      margin: 10px 0 22px;
+    }
+    .controls { display: flex; justify-content: center; gap: 12px; }
+    .btn {
+      border: 0;
+      border-radius: 16px;
+      padding: 14px 24px;
+      font-weight: 700;
+      font-size: 1rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-primary { background: var(--nimo-accent); color: #fff; }
+    .btn-ghost { background: var(--bg); color: var(--text); border: 1px solid var(--border); }
+    .sessions { margin-top: 20px; font-size: 0.85rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <div class="modes">
+      <button class="mode active" onclick="setMode(25, this)">Focus 25m</button>
+      <button class="mode" onclick="setMode(5, this)">Break 5m</button>
+    </div>
+    <div class="clock" id="clock">25:00</div>
+    <div class="controls">
+      <button class="btn btn-primary" id="startBtn" onclick="toggleTimer()">Start</button>
+      <button class="btn btn-ghost" onclick="resetTimer()">Reset</button>
+    </div>
+    <p class="sessions" id="sessionLabel">Completed sessions today: 0</p>
+  </main>
+
+  <script>
+    let baseMinutes = 25;
+    let remaining = baseMinutes * 60;
+    let timer = null;
+    let sessions = Number(localStorage.getItem('nimo_pomodoro_sessions') || 0);
+
+    function format(sec) {
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${m}:${s}`;
+    }
+
+    function update() {
+      document.getElementById('clock').textContent = format(remaining);
+      document.getElementById('sessionLabel').textContent = `Completed sessions today: ${sessions}`;
+    }
+
+    function setMode(mins, btn) {
+      clearInterval(timer);
+      timer = null;
+      baseMinutes = mins;
+      remaining = mins * 60;
+      document.querySelectorAll('.mode').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('startBtn').textContent = 'Start';
+      update();
+    }
+
+    function toggleTimer() {
+      const btn = document.getElementById('startBtn');
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+        btn.textContent = 'Resume';
+        return;
+      }
+      btn.textContent = 'Pause';
+      timer = setInterval(() => {
+        if (remaining > 0) {
+          remaining--;
+          update();
+        } else {
+          clearInterval(timer);
+          timer = null;
+          if (baseMinutes === 25) {
+            sessions++;
+            localStorage.setItem('nimo_pomodoro_sessions', String(sessions));
+          }
+          btn.textContent = 'Start';
+          remaining = baseMinutes * 60;
+          update();
+        }
+      }, 1000);
+    }
+
+    function resetTimer() {
+      clearInterval(timer);
+      timer = null;
+      remaining = baseMinutes * 60;
+      document.getElementById('startBtn').textContent = 'Start';
+      update();
+    }
+
+    update();
+  </script>
+</body>
+</html>

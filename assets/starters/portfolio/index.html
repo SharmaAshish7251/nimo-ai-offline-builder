@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Alex Rivera — Product Designer</title>
+  <style>
+    :root {
+      --nimo-accent: #2563EB;
+      --bg: #F8FAFC;
+      --surface: #FFFFFF;
+      --text: #0F172A;
+      --muted: #64748B;
+      --border: #E2E8F0;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0B1120;
+        --surface: #111827;
+        --text: #F8FAFC;
+        --muted: #94A3B8;
+        --border: #1E293B;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 20px;
+      max-width: 680px;
+      margin: 0 auto;
+    }
+    .nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 28px;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 1.05rem;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--nimo-accent);
+    }
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px;
+      margin-bottom: 20px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--nimo-accent);
+      background: color-mix(in srgb, var(--nimo-accent) 12%, transparent);
+      margin-bottom: 12px;
+    }
+    h1 { font-size: 1.7rem; line-height: 1.2; margin-bottom: 10px; }
+    p.sub { color: var(--muted); font-size: 0.95rem; margin-bottom: 18px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn {
+      border: 0;
+      border-radius: 12px;
+      padding: 11px 16px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-primary { background: var(--nimo-accent); color: #fff; }
+    .btn-ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    .section-title { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 20px 0 10px; }
+    .grid { display: grid; gap: 12px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .card h3 { font-size: 1rem; margin-bottom: 2px; }
+    .card p { font-size: 0.85rem; color: var(--muted); }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--text);
+      color: var(--bg);
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <nav class="nav">
+    <div class="brand"><span class="dot"></span>Alex Rivera</div>
+    <button class="btn btn-ghost" onclick="toggleAvail()">Status</button>
+  </nav>
+
+  <section class="hero">
+    <div class="pill" id="availBadge"><span data-nimo-icon="sparkles" data-size="14"></span>Available for projects</div>
+    <h1>Designing calm, fast mobile experiences.</h1>
+    <p class="sub">Product designer & front-end builder focused on clean typography, offline-first apps, and human-friendly interfaces.</p>
+    <div class="actions">
+      <button class="btn btn-primary" onclick="notify('Email copied: alex@studio.local')"><span data-nimo-icon="mail" data-size="16"></span>Say Hello</button>
+      <button class="btn btn-ghost" onclick="notify('Viewing 3 featured works')"><span data-nimo-icon="code" data-size="16"></span>Case Studies</button>
+    </div>
+  </section>
+
+  <div class="section-title">Selected Work</div>
+  <div class="grid">
+    <article class="card">
+      <div>
+        <h3>Pulse Wallet</h3>
+        <p>Minimalist expense dashboard with instant gestures.</p>
+      </div>
+      <button class="btn btn-ghost" onclick="notify('Opened Pulse Wallet case study')"><span data-nimo-icon="arrowRight" data-size="16"></span></button>
+    </article>
+    <article class="card">
+      <div>
+        <h3>FocusFlow Timer</h3>
+        <p>Distraction-free Pomodoro timer with habit streaks.</p>
+      </div>
+      <button class="btn btn-ghost" onclick="notify('Opened FocusFlow case study')"><span data-nimo-icon="arrowRight" data-size="16"></span></button>
+    </article>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/vendor/lucide-icons.js"></script>
+  <script>
+    let available = true;
+    function toggleAvail() {
+      available = !available;
+      document.getElementById('availBadge').innerHTML =
+        window.NimoIcons.svg('sparkles', 14) + (available ? 'Available for projects' : 'Booked until next month');
+    }
+    function notify(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2200);
+    }
+  </script>
+</body>
+</html>

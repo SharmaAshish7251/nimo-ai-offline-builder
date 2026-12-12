@@ -1,0 +1,764 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/services/notifications_service.dart';
+import '../../data/catalog/model_catalog.dart';
+import '../../data/db/app_database.dart';
+import '../../data/models/entities.dart';
+import '../../state/app_providers.dart';
+import '../screens/log_viewer_screen.dart';
+import '../sheets/history_cleaner_screens.dart';
+import '../sheets/integrations_sheet.dart';
+import '../sheets/model_manager_sheet.dart';
+import '../tabs/chat_tab.dart';
+import '../tabs/code_tab.dart';
+import '../tabs/preview_tab.dart';
+import '../widgets/nimo_popups.dart';
+import '../widgets/nimo_toast.dart';
+
+class WorkspaceShell extends ConsumerStatefulWidget {
+  const WorkspaceShell({super.key});
+
+  @override
+  ConsumerState<WorkspaceShell> createState() => _WorkspaceShellState();
+}
+
+class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
+  bool _checkedDefaultModelPrompt = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleDefaultModelCheck();
+  }
+
+  Future<void> _scheduleDefaultModelCheck() async {
+    try {
+      final saved = await AppDatabase.instance.loadModelStates();
+      final hasAnyDownloaded = saved.values.any(
+        (m) => m.localPath != null && m.localPath!.isNotEmpty,
+      );
+      if (!mounted || hasAnyDownloaded || _checkedDefaultModelPrompt) return;
+      _checkedDefaultModelPrompt = true;
+
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final models = ref.read(modelsProvider);
+        if (models.any((m) => m.isDownloaded || m.isDownloading)) return;
+        final profile = ref.read(deviceProfileProvider);
+        final recommended = ModelCatalog.recommendedForTier(profile.tier);
+        final ramGb = (profile.totalRamMb / 1024).round();
+
+        final action = await showDownloadDefaultModelPopup(
+          context: context,
+          modelName: recommended.displayName,
+          modelSize: recommended.sizeReadable,
+          deviceRamLabel: '${ramGb}GB RAM',
+        );
+        if (!mounted) return;
+
+        switch (action) {
+          case DefaultModelPromptAction.pullRecommended:
+            final prompted =
+                await NotificationsService.instance.hasPromptedPermission();
+            if (!prompted && mounted) {
+              final allow = await showPrePermissionPopup(
+                context: context,
+                title: 'Notify when model finishes?',
+                message:
+                    'Allow notifications so Nimo AI alerts you when ${recommended.displayName} is ready.',
+                allowLabel: 'Allow',
+              );
+              if (allow) {
+                await NotificationsService.instance
+                    .requestSystemNotificationPermission();
+              } else {
+                await NotificationsService.instance.markPermissionPrompted();
+              }
+            }
+            await ref.read(modelsProvider.notifier).startDownload(recommended);
+          case DefaultModelPromptAction.browseAll:
+            await showModelManagerSheet(context, ref);
+          case DefaultModelPromptAction.later:
+            break;
+        }
+      });
+    } catch (_) {
+      // Ignore SQLite unavailability in isolated widget tests
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ws = ref.watch(workspaceProvider);
+    final models = ref.watch(modelsProvider);
+    final strings = ref.watch(stringsProvider);
+    final theme = ref.watch(themeProvider);
+    final inbox = ref.watch(inboxProvider);
+    final toast = ref.watch(toastProvider);
+    final logEntries = ref.watch(logsProvider).value ?? const [];
+
+    final activeModel = models.where((m) => m.isActive && m.isDownloaded).firstOrNull;
+    final downloading = models.where((m) => m.isDownloading).firstOrNull;
+    final unreadInbox = inbox.where((i) => !i.isRead).length;
+    final errorLogsCount =
+        logEntries.where((e) => e.level.name == 'error').length;
+    final scheme = Theme.of(context).colorScheme;
+
+    return NimoToastOverlay(
+      toast: toast,
+      onDismiss: () => ref.read(toastProvider.notifier).dismiss(),
+      child: Scaffold(
+        drawer: _AppDrawer(
+          projects: ws.projects,
+          activeProjectId: ws.activeProject?.id,
+          unreadInboxCount: unreadInbox,
+          errorLogsCount: errorLogsCount,
+        ),
+        appBar: AppBar(
+          leading: Builder(
+            builder: (ctx) => IconButton(
+              tooltip: 'Menu',
+              icon: const FaIcon(FontAwesomeIcons.bars, size: 18),
+              onPressed: () => Scaffold.of(ctx).openDrawer(),
+            ),
+          ),
+          titleSpacing: 4,
+          title: Row(
+            children: [
+              Text(
+                strings.appName,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 18,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  avatar: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: activeModel != null
+                          ? Colors.green
+                          : downloading != null
+                          ? scheme.primary
+                          : scheme.outline,
+                    ),
+                  ),
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          downloading != null
+                              ? '${(downloading.downloadProgress * 100).toStringAsFixed(0)}%'
+                              : activeModel != null
+                              ? activeModel.displayName.split(' ').take(2).join(' ')
+                              : 'Get Model',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const FaIcon(FontAwesomeIcons.chevronDown, size: 9),
+                    ],
+                  ),
+                  onPressed: () => showModelManagerSheet(context, ref),
+                ),
+              ),
+            ],
+          ),
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(48),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+              child: _CleanTabBar(
+                activeIndex: ws.activeTab,
+                chatLabel: strings.chatTab,
+                codeLabel: strings.codeTab,
+                previewLabel: strings.previewTab,
+                hasUnreadCode: ws.hasUnreadCode,
+                hasUnreadPreview: ws.hasUnreadPreview,
+                onSelect: (idx) =>
+                    ref.read(workspaceProvider.notifier).selectTab(idx),
+              ),
+            ),
+          ),
+        ),
+        body: IndexedStack(
+          index: ws.activeTab,
+          children: const [
+            ChatTab(),
+            CodeTab(),
+            PreviewTab(),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CleanTabBar extends StatelessWidget {
+  const _CleanTabBar({
+    required this.activeIndex,
+    required this.chatLabel,
+    required this.codeLabel,
+    required this.previewLabel,
+    required this.hasUnreadCode,
+    required this.hasUnreadPreview,
+    required this.onSelect,
+  });
+
+  final int activeIndex;
+  final String chatLabel;
+  final String codeLabel;
+  final String previewLabel;
+  final bool hasUnreadCode;
+  final bool hasUnreadPreview;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          _TabPill(
+            label: chatLabel,
+            icon: FontAwesomeIcons.message,
+            selected: activeIndex == 0,
+            showDot: false,
+            onTap: () => onSelect(0),
+          ),
+          _TabPill(
+            label: codeLabel,
+            icon: FontAwesomeIcons.code,
+            selected: activeIndex == 1,
+            showDot: hasUnreadCode,
+            onTap: () => onSelect(1),
+          ),
+          _TabPill(
+            label: previewLabel,
+            icon: FontAwesomeIcons.play,
+            selected: activeIndex == 2,
+            showDot: hasUnreadPreview,
+            onTap: () => onSelect(2),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TabPill extends StatelessWidget {
+  const _TabPill({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.showDot,
+    required this.onTap,
+  });
+
+  final String label;
+  final FaIconData icon;
+  final bool selected;
+  final bool showDot;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: selected ? scheme.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              FaIcon(
+                icon,
+                size: 13,
+                color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+                ),
+              ),
+              if (showDot) ...[
+                const SizedBox(width: 5),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: selected ? scheme.onPrimary : scheme.primary,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AppDrawer extends ConsumerStatefulWidget {
+  const _AppDrawer({
+    required this.projects,
+    required this.activeProjectId,
+    required this.unreadInboxCount,
+    required this.errorLogsCount,
+  });
+
+  final List<Project> projects;
+  final String? activeProjectId;
+  final int unreadInboxCount;
+  final int errorLogsCount;
+
+  @override
+  ConsumerState<_AppDrawer> createState() => _AppDrawerState();
+}
+
+class _AppDrawerState extends ConsumerState<_AppDrawer> {
+  static const _settingsExpandedKey = 'nimo_drawer_settings_expanded';
+  static const _userNameKey = 'nimo_user_display_name';
+  bool _settingsExpanded = false;
+  bool _loadedPref = false;
+  String _userName = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettingsPref();
+  }
+
+  Future<void> _loadSettingsPref() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _settingsExpanded = prefs.getBool(_settingsExpandedKey) ?? false;
+      _userName = prefs.getString(_userNameKey) ?? '';
+      _loadedPref = true;
+    });
+  }
+
+  Future<void> _setSettingsExpanded(bool expanded) async {
+    setState(() => _settingsExpanded = expanded);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_settingsExpandedKey, expanded);
+  }
+
+  Future<void> _editUserName() async {
+    final ctrl = TextEditingController(text: _userName);
+    final nextName = await showDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Your name'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Enter your name'),
+          onSubmitted: (v) => Navigator.of(dCtx).pop(v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dCtx).pop(ctrl.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (nextName == null) return;
+    final trimmed = nextName.trim();
+    setState(() => _userName = trimmed);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_userNameKey, trimmed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final projects = widget.projects;
+    final activeProjectId = widget.activeProjectId;
+    final unreadInboxCount = widget.unreadInboxCount;
+    final errorLogsCount = widget.errorLogsCount;
+    final strings = ref.watch(stringsProvider);
+    final theme = ref.watch(themeProvider);
+    final scheme = Theme.of(context).colorScheme;
+
+    return Drawer(
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    ref.read(workspaceProvider.notifier).startNewBlankProject();
+                  },
+                  icon: const FaIcon(FontAwesomeIcons.plus, size: 14),
+                  label: Text(strings.newProject),
+                ),
+              ),
+            ),
+            Expanded(
+              child: projects.isEmpty
+                  ? const SizedBox.shrink()
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
+                          child: Text(
+                            strings.recentProjects.toUpperCase(),
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelSmall
+                                ?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  letterSpacing: 0.8,
+                                ),
+                          ),
+                        ),
+                        Expanded(
+                          child: ListView.builder(
+                            padding: EdgeInsets.zero,
+                            itemCount: projects.length,
+                            itemBuilder: (ctx, i) {
+                    final p = projects[i];
+                    final selected = p.id == activeProjectId;
+                    return ListTile(
+                      dense: true,
+                      selected: selected,
+                      leading: FaIcon(
+                        p.isPinned
+                            ? FontAwesomeIcons.thumbtack
+                            : p.type == ProjectType.androidNative
+                            ? FontAwesomeIcons.android
+                            : FontAwesomeIcons.globe,
+                        size: 14,
+                        color: p.isPinned ? scheme.primary : null,
+                      ),
+                      title: Text(p.name, overflow: TextOverflow.ellipsis),
+                      trailing: PopupMenuButton<String>(
+                        tooltip: 'Project options',
+                        icon: const FaIcon(
+                          FontAwesomeIcons.ellipsisVertical,
+                          size: 13,
+                        ),
+                        onSelected: (action) async {
+                          if (action == 'pin') {
+                            await ref
+                                .read(workspaceProvider.notifier)
+                                .togglePinProject(p);
+                          } else if (action == 'rename') {
+                            final ctrl = TextEditingController(text: p.name);
+                            final nextName = await showDialog<String>(
+                              context: context,
+                              builder: (dCtx) => AlertDialog(
+                                title: const Text('Rename project'),
+                                content: TextField(
+                                  controller: ctrl,
+                                  autofocus: true,
+                                  decoration: const InputDecoration(
+                                    hintText: 'Project name',
+                                  ),
+                                  onSubmitted: (v) =>
+                                      Navigator.of(dCtx).pop(v),
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.of(dCtx).pop(),
+                                    child: const Text('Cancel'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () =>
+                                        Navigator.of(dCtx).pop(ctrl.text),
+                                    child: const Text('Save'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (nextName != null && nextName.trim().isNotEmpty) {
+                              await ref
+                                  .read(workspaceProvider.notifier)
+                                  .renameProject(p, nextName);
+                            }
+                          } else if (action == 'delete') {
+                            final ok = await showConfirmPopup(
+                              context: context,
+                              title: 'Delete "${p.name}"?',
+                              message:
+                                  'This removes the local project and its chat.',
+                              confirmLabel: 'Delete',
+                              destructive: true,
+                            );
+                            if (ok) {
+                              await ref
+                                  .read(workspaceProvider.notifier)
+                                  .deleteProject(p);
+                            }
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'pin',
+                            child: Row(
+                              children: [
+                                FaIcon(
+                                  FontAwesomeIcons.thumbtack,
+                                  size: 13,
+                                  color: scheme.primary,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(p.isPinned ? 'Unpin' : 'Pin to top'),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'rename',
+                            child: Row(
+                              children: [
+                                FaIcon(FontAwesomeIcons.pen, size: 13),
+                                SizedBox(width: 10),
+                                Text('Rename'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                FaIcon(
+                                  FontAwesomeIcons.trash,
+                                  size: 13,
+                                  color: scheme.error,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Delete',
+                                  style: TextStyle(color: scheme.error),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        ref.read(workspaceProvider.notifier).openProject(p);
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+            const Divider(height: 1),
+            Theme(
+              data: Theme.of(context).copyWith(
+                dividerColor: Colors.transparent,
+              ),
+              child: ExpansionTile(
+                key: ValueKey('settings_tile_$_loadedPref'),
+                initiallyExpanded: _settingsExpanded,
+                onExpansionChanged: _setSettingsExpanded,
+                leading: const FaIcon(FontAwesomeIcons.gear, size: 16),
+                title: Text(
+                  strings.settings,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                trailing: (unreadInboxCount + errorLogsCount) > 0
+                    ? Badge.count(
+                        count: unreadInboxCount + errorLogsCount,
+                      )
+                    : null,
+                childrenPadding: const EdgeInsets.only(left: 12),
+                children: [
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.microchip, size: 15),
+                            title: Text(strings.modelManager),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showModelManagerSheet(context, ref);
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.bell, size: 15),
+                            title: Text(strings.whatsNew),
+                            trailing: unreadInboxCount > 0
+                                ? Badge.count(count: unreadInboxCount)
+                                : null,
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showUpdatesInboxSheet(context, ref);
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.plug, size: 15),
+                            title: Text('${strings.integrations} (GitHub / Vercel)'),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showIntegrationsSheet(context, ref);
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.clockRotateLeft, size: 15),
+                            title: Text(strings.buildHistory),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showBuildHistorySheet(context, ref);
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.terminal, size: 15),
+                            title: Text(strings.systemLogs),
+                            trailing: errorLogsCount > 0
+                                ? Badge.count(count: errorLogsCount)
+                                : null,
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const LogViewerScreen(),
+                                ),
+                              );
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.broom, size: 15),
+                            title: Text(strings.storageCleaner),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showStorageCleanerSheet(context, ref);
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.palette, size: 15),
+                            title: Text(strings.appearance),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showThemePickerPopup(
+                                context: context,
+                                current: theme,
+                                onModeChanged: (m) =>
+                                    ref.read(themeProvider.notifier).setMode(m),
+                                onPaletteChanged: (p) =>
+                                    ref.read(themeProvider.notifier).setPalette(p),
+                                onDynamicColorChanged: (d) => ref
+                                    .read(themeProvider.notifier)
+                                    .setDynamicColor(d),
+                              );
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.language, size: 15),
+                            title: Text(strings.languageLabel),
+                            onTap: () => ref.read(languageProvider.notifier).toggle(),
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(FontAwesomeIcons.circleQuestion, size: 15),
+                            title: Text(strings.help),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showHelpAndOemGuideSheet(context);
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            InkWell(
+              onTap: _editUserName,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 14,
+                      backgroundColor: scheme.primaryContainer,
+                      child: FaIcon(
+                        FontAwesomeIcons.user,
+                        size: 12,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _userName.isEmpty
+                            ? strings.guestFooter
+                            : '$_userName • Local on-device mode',
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    FaIcon(
+                      FontAwesomeIcons.pen,
+                      size: 11,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,523 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+
+import '../../core/editor/custom_syntax_highlighter.dart';
+import '../../core/theme/app_theme.dart';
+import '../../state/app_providers.dart';
+import '../widgets/nimo_popups.dart';
+import '../widgets/nimo_toast.dart';
+
+class CodeTab extends ConsumerStatefulWidget {
+  const CodeTab({super.key});
+
+  @override
+  ConsumerState<CodeTab> createState() => _CodeTabState();
+}
+
+class _CodeTabState extends ConsumerState<CodeTab> {
+  late final SyntaxHighlightingController _controller;
+  bool _showDiff = false;
+  bool _readOnly = true;
+  String? _loadedPath;
+  String? _loadedContent;
+  double _baseFontSize = 13.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = SyntaxHighlightingController(
+      language: SyntaxLanguage.htmlXml,
+      palette: SyntaxThemePalette.light,
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ws = ref.watch(workspaceProvider);
+    final themeSettings = ref.watch(themeProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final activePath = ws.activeFilePath;
+    final currentContent = activePath != null ? (ws.files[activePath] ?? '') : '';
+    final isLockedByStream =
+        ws.isGenerating && ws.activeStreamingFile == activePath;
+
+    if (activePath != _loadedPath || currentContent != _loadedContent) {
+      _loadedPath = activePath;
+      _loadedContent = currentContent;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _controller.text != currentContent) {
+          _controller.text = currentContent;
+        }
+      });
+    }
+
+    if (ws.files.isEmpty || activePath == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FaIcon(
+                FontAwesomeIcons.fileCode,
+                size: 38,
+                color: scheme.outline,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'No code generated yet',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Ask Nimo AI in Chat or launch a Starter App to view and edit files here.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final brightness = Theme.of(context).brightness;
+    final syntaxPalette = AppThemeBuilder.codeThemeForBrightness(brightness);
+    final syntaxLang = SyntaxLanguage.fromFileName(activePath);
+    _controller.language = syntaxLang;
+    _controller.palette = syntaxPalette;
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
+          child: Row(
+            children: [
+              Flexible(
+                child: ActionChip(
+                  avatar: FaIcon(
+                    _fileIconFor(activePath),
+                    size: 13,
+                    color: scheme.primary,
+                  ),
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          activePath,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const FaIcon(FontAwesomeIcons.chevronDown, size: 11),
+                    ],
+                  ),
+                  onPressed: () => _openFilePickerSheet(context, ws),
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: 'Copy file',
+                icon: const FaIcon(FontAwesomeIcons.copy, size: 15),
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: currentContent));
+                  ref.read(toastProvider.notifier).show(
+                    'Copied $activePath',
+                    kind: NimoToastKind.success,
+                  );
+                },
+              ),
+              IconButton(
+                tooltip: 'Undo last edit',
+                icon: const FaIcon(FontAwesomeIcons.arrowRotateLeft, size: 15),
+                onPressed: isLockedByStream
+                    ? null
+                    : () => ref
+                        .read(workspaceProvider.notifier)
+                        .undoActiveFile(),
+              ),
+              PopupMenuButton<String>(
+                icon: const FaIcon(FontAwesomeIcons.ellipsisVertical, size: 15),
+                onSelected: (action) => _handleOverflow(
+                  action,
+                  themeSettings.codeFontSize,
+                ),
+                itemBuilder: (ctx) => [
+                  PopupMenuItem(
+                    value: 'toggle_edit',
+                    child: Text(
+                      _readOnly ? 'Enable manual editing' : 'Switch to read-only',
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'toggle_diff',
+                    child: Text(_showDiff ? 'Hide +/- diff view' : 'Show +/- diff view'),
+                  ),
+                  const PopupMenuItem(value: 'zoom_in', child: Text('Zoom in code')),
+                  const PopupMenuItem(value: 'zoom_out', child: Text('Zoom out code')),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (!_readOnly && !isLockedByStream)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            color: scheme.primaryContainer.withValues(alpha: 0.45),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Editing mode active',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                FilledButton.tonal(
+                  onPressed: () async {
+                    await ref
+                        .read(workspaceProvider.notifier)
+                        .saveManualFileEdit(activePath, _controller.text);
+                    if (!mounted) return;
+                    setState(() => _readOnly = true);
+                    ref.read(toastProvider.notifier).show(
+                      'Saved $activePath',
+                      kind: NimoToastKind.success,
+                    );
+                  },
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: _showDiff
+              ? _InlineDiffView(
+                  previous: ws.previousFiles[activePath] ?? '',
+                  current: currentContent,
+                  fontSize: themeSettings.codeFontSize,
+                )
+              : GestureDetector(
+                  onScaleStart: (_) => _baseFontSize = themeSettings.codeFontSize,
+                  onScaleUpdate: (details) {
+                    if (details.pointerCount >= 2) {
+                      ref
+                          .read(themeProvider.notifier)
+                          .setCodeFontSize(_baseFontSize * details.scale);
+                    }
+                  },
+                  child: _readOnly || isLockedByStream
+                      ? _VirtualizedCodeViewer(
+                          source: currentContent,
+                          language: syntaxLang,
+                          palette: syntaxPalette,
+                          fontSize: themeSettings.codeFontSize,
+                        )
+                      : Container(
+                          color: syntaxPalette.background,
+                          padding: const EdgeInsets.all(12),
+                          child: TextField(
+                            controller: _controller,
+                            maxLines: null,
+                            expands: true,
+                            keyboardType: TextInputType.multiline,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: themeSettings.codeFontSize,
+                              height: 1.45,
+                            ),
+                            decoration: const InputDecoration(
+                              border: InputBorder.none,
+                              filled: false,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  FaIconData _fileIconFor(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.html')) return FontAwesomeIcons.html5;
+    if (lower.endsWith('.css')) return FontAwesomeIcons.css3Alt;
+    if (lower.endsWith('.js') || lower.endsWith('.jsx')) {
+      return FontAwesomeIcons.js;
+    }
+    if (lower.endsWith('.kt') || lower.endsWith('.java')) {
+      return FontAwesomeIcons.android;
+    }
+    return FontAwesomeIcons.fileCode;
+  }
+
+  void _handleOverflow(String action, double currentSize) {
+    switch (action) {
+      case 'toggle_edit':
+        setState(() {
+          _showDiff = false;
+          _readOnly = !_readOnly;
+        });
+      case 'toggle_diff':
+        setState(() => _showDiff = !_showDiff);
+      case 'zoom_in':
+        ref.read(themeProvider.notifier).setCodeFontSize(currentSize + 1.5);
+      case 'zoom_out':
+        ref.read(themeProvider.notifier).setCodeFontSize(currentSize - 1.5);
+    }
+  }
+
+  Future<void> _openFilePickerSheet(
+    BuildContext context,
+    WorkspaceState ws,
+  ) async {
+    final files = ws.files.keys.toList()..sort();
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'Project Files',
+                      style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _promptCreateFile();
+                      },
+                      icon: const FaIcon(FontAwesomeIcons.plus, size: 13),
+                      label: const Text('New File'),
+                    ),
+                  ],
+                ),
+                const Divider(),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: files.length,
+                    itemBuilder: (_, i) {
+                      final path = files[i];
+                      final selected = path == ws.activeFilePath;
+                      return ListTile(
+                        leading: FaIcon(_fileIconFor(path), size: 16),
+                        title: Text(
+                          path,
+                          style: TextStyle(
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w400,
+                          ),
+                        ),
+                        trailing: files.length > 1
+                            ? IconButton(
+                                icon: const FaIcon(
+                                  FontAwesomeIcons.trash,
+                                  size: 13,
+                                ),
+                                onPressed: () async {
+                                  Navigator.of(ctx).pop();
+                                  final ok = await showConfirmPopup(
+                                    context: context,
+                                    title: 'Delete $path?',
+                                    message:
+                                        'A checkpoint will be saved so you can undo later.',
+                                    confirmLabel: 'Delete',
+                                    destructive: true,
+                                  );
+                                  if (ok) {
+                                    await ref
+                                        .read(workspaceProvider.notifier)
+                                        .deleteProjectFile(path);
+                                  }
+                                },
+                              )
+                            : null,
+                        onTap: () {
+                          ref
+                              .read(workspaceProvider.notifier)
+                              .setActiveFile(path);
+                          Navigator.of(ctx).pop();
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _promptCreateFile() async {
+    final controller = TextEditingController();
+    final created = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New File'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(hintText: 'e.g. styles.css or app.js'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (created != null && created.isNotEmpty) {
+      await ref.read(workspaceProvider.notifier).createNewFile(created);
+    }
+  }
+}
+
+/// Virtualized 60fps read-only code viewer that only tokenizes visible lines.
+class _VirtualizedCodeViewer extends StatelessWidget {
+  const _VirtualizedCodeViewer({
+    required this.source,
+    required this.language,
+    required this.palette,
+    required this.fontSize,
+  });
+
+  final String source;
+  final SyntaxLanguage language;
+  final SyntaxThemePalette palette;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = source.split('\n');
+    final gutterWidth = '${lines.length}'.length * 9.5 + 16;
+    final baseStyle = TextStyle(
+      fontFamily: 'monospace',
+      fontSize: fontSize,
+      height: 1.45,
+    );
+
+    return Container(
+      color: palette.background,
+      child: SelectionArea(
+        child: ListView.builder(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          itemCount: lines.length,
+          itemBuilder: (_, index) {
+            final line = lines[index];
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: gutterWidth,
+                      child: Text(
+                        '${index + 1}',
+                        textAlign: TextAlign.right,
+                        style: baseStyle.copyWith(color: palette.lineNumber),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text.rich(
+                      CustomSyntaxHighlighter.buildTextSpan(
+                        source: line,
+                        language: language,
+                        palette: palette,
+                        baseStyle: baseStyle,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _InlineDiffView extends StatelessWidget {
+  const _InlineDiffView({
+    required this.previous,
+    required this.current,
+    required this.fontSize,
+  });
+
+  final String previous;
+  final String current;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final oldLines = previous.split('\n');
+    final newLines = current.split('\n');
+    final oldSet = oldLines.toSet();
+    final newSet = newLines.toSet();
+
+    final rows = <({String prefix, String text, Color? bg})>[];
+    for (final line in oldLines) {
+      if (!newSet.contains(line) && line.isNotEmpty) {
+        rows.add((
+          prefix: '-',
+          text: line,
+          bg: const Color(0x24EF4444),
+        ));
+      }
+    }
+    for (final line in newLines) {
+      final isAdded = !oldSet.contains(line) && previous.isNotEmpty;
+      rows.add((
+        prefix: isAdded ? '+' : ' ',
+        text: line,
+        bg: isAdded ? const Color(0x2622C55E) : null,
+      ));
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(10),
+      itemCount: rows.length,
+      itemBuilder: (_, index) {
+        final row = rows[index];
+        return Container(
+          color: row.bg,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          child: Text(
+            '${row.prefix} ${row.text}',
+            style: TextStyle(fontFamily: 'monospace', fontSize: fontSize),
+          ),
+        );
+      },
+    );
+  }
+}
