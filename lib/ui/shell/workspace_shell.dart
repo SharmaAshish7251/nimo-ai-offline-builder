@@ -126,58 +126,54 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             ),
           ),
           titleSpacing: 4,
-          title: Row(
-            children: [
-              Text(
-                strings.appName,
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 18,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  avatar: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: activeModel != null
-                          ? Colors.green
-                          : downloading != null
-                          ? scheme.primary
-                          : scheme.outline,
-                    ),
-                  ),
-                  label: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          downloading != null
-                              ? '${(downloading.downloadProgress * 100).toStringAsFixed(0)}%'
-                              : activeModel != null
-                              ? activeModel.displayName.split(' ').take(2).join(' ')
-                              : 'Get Model',
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      const FaIcon(FontAwesomeIcons.chevronDown, size: 9),
-                    ],
-                  ),
-                  onPressed: () => showModelManagerSheet(context, ref),
-                ),
-              ),
-            ],
+          title: Text(
+            strings.appName,
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 18,
+            ),
           ),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: ActionChip(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                avatar: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: activeModel != null
+                        ? Colors.green
+                        : downloading != null
+                        ? scheme.primary
+                        : scheme.outline,
+                  ),
+                ),
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      downloading != null
+                          ? '${(downloading.downloadProgress * 100).toStringAsFixed(0)}%'
+                          : activeModel != null
+                          ? activeModel.displayName.split(' ').take(2).join(' ')
+                          : 'Get Model',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    const FaIcon(FontAwesomeIcons.chevronDown, size: 9),
+                  ],
+                ),
+                onPressed: () => showModelManagerSheet(context, ref),
+              ),
+            ),
+          ],
           bottom: PreferredSize(
             preferredSize: const Size.fromHeight(48),
             child: Padding(
