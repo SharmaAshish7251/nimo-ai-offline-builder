@@ -5,20 +5,13 @@ import 'package:go_router/go_router.dart';
 
 import 'core/theme/app_theme.dart';
 import 'state/app_providers.dart';
+import 'ui/screens/onboarding_screen.dart';
 import 'ui/shell/workspace_shell.dart';
 
-final _router = GoRouter(
-  initialLocation: '/',
-  routes: [
-    GoRoute(
-      path: '/',
-      builder: (_, _) => const WorkspaceShell(),
-    ),
-  ],
-);
-
 class NimoAiApp extends ConsumerStatefulWidget {
-  const NimoAiApp({super.key});
+  const NimoAiApp({super.key, this.showOnboarding = false});
+
+  final bool showOnboarding;
 
   @override
   ConsumerState<NimoAiApp> createState() => _NimoAiAppState();
@@ -26,6 +19,19 @@ class NimoAiApp extends ConsumerStatefulWidget {
 
 class _NimoAiAppState extends ConsumerState<NimoAiApp> {
   Color? _dynamicSeedColor;
+  late final GoRouter _router = GoRouter(
+    initialLocation: widget.showOnboarding ? '/onboarding' : '/',
+    routes: [
+      GoRoute(
+        path: '/onboarding',
+        builder: (_, _) => const OnboardingScreen(),
+      ),
+      GoRoute(
+        path: '/',
+        builder: (_, _) => const WorkspaceShell(),
+      ),
+    ],
+  );
 
   @override
   void initState() {

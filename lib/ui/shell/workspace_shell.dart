@@ -375,29 +375,136 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
     await prefs.setBool(_settingsExpandedKey, expanded);
   }
 
-  Future<void> _editUserName() async {
-    final ctrl = TextEditingController(text: _userName);
-    final nextName = await showDialog<String>(
+  Future<String?> _showStyledInputDialog({
+    required FaIconData icon,
+    required String title,
+    required String subtitle,
+    required String hintText,
+    required String initialValue,
+    required String confirmLabel,
+    bool allowEmptyReset = false,
+  }) {
+    final ctrl = TextEditingController(text: initialValue);
+    final scheme = Theme.of(context).colorScheme;
+    return showDialog<String>(
       context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Your name'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Enter your name'),
-          onSubmitted: (v) => Navigator.of(dCtx).pop(v),
+      builder: (dCtx) => Dialog(
+        backgroundColor: scheme.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.45),
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(),
-            child: const Text('Cancel'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Center(
+                      child: FaIcon(
+                        icon,
+                        size: 17,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: Theme.of(dCtx)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: Theme.of(dCtx)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                maxLength: 28,
+                textCapitalization: TextCapitalization.words,
+                decoration: InputDecoration(
+                  hintText: hintText,
+                  filled: true,
+                  fillColor: scheme.surface.withValues(alpha: 0.7),
+                  prefixIcon: const Padding(
+                    padding: EdgeInsets.all(13),
+                    child: FaIcon(FontAwesomeIcons.pen, size: 13),
+                  ),
+                  suffixIcon: IconButton(
+                    tooltip: 'Clear',
+                    icon: const FaIcon(FontAwesomeIcons.xmark, size: 13),
+                    onPressed: ctrl.clear,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                onSubmitted: (v) => Navigator.of(dCtx).pop(v),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (allowEmptyReset)
+                    TextButton(
+                      onPressed: () => Navigator.of(dCtx).pop(''),
+                      child: const Text('Use Guest'),
+                    ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.of(dCtx).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.of(dCtx).pop(ctrl.text),
+                    child: Text(confirmLabel),
+                  ),
+                ],
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(dCtx).pop(ctrl.text),
-            child: const Text('Save'),
-          ),
-        ],
+        ),
       ),
+    );
+  }
+
+  Future<void> _editUserName() async {
+    final nextName = await _showStyledInputDialog(
+      icon: FontAwesomeIcons.userPen,
+      title: 'Personalize Profile',
+      subtitle: 'Shown in your offline workspace drawer',
+      hintText: 'Enter your name',
+      initialValue: _userName,
+      confirmLabel: 'Save Name',
+      allowEmptyReset: true,
     );
     if (nextName == null) return;
     final trimmed = nextName.trim();
@@ -421,7 +528,44 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.asset(
+                      'assets/images/nimo_logo.png',
+                      width: 34,
+                      height: 34,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          strings.appName,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 16,
+                          ),
+                        ),
+                        Text(
+                          '100% Local • On-device AI',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
               child: SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
@@ -485,33 +629,13 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                                 .read(workspaceProvider.notifier)
                                 .togglePinProject(p);
                           } else if (action == 'rename') {
-                            final ctrl = TextEditingController(text: p.name);
-                            final nextName = await showDialog<String>(
-                              context: context,
-                              builder: (dCtx) => AlertDialog(
-                                title: const Text('Rename project'),
-                                content: TextField(
-                                  controller: ctrl,
-                                  autofocus: true,
-                                  decoration: const InputDecoration(
-                                    hintText: 'Project name',
-                                  ),
-                                  onSubmitted: (v) =>
-                                      Navigator.of(dCtx).pop(v),
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () =>
-                                        Navigator.of(dCtx).pop(),
-                                    child: const Text('Cancel'),
-                                  ),
-                                  FilledButton(
-                                    onPressed: () =>
-                                        Navigator.of(dCtx).pop(ctrl.text),
-                                    child: const Text('Save'),
-                                  ),
-                                ],
-                              ),
+                            final nextName = await _showStyledInputDialog(
+                              icon: FontAwesomeIcons.penToSquare,
+                              title: 'Rename Project',
+                              subtitle: 'Update how this project appears in your sidebar',
+                              hintText: 'Project name',
+                              initialValue: p.name,
+                              confirmLabel: 'Rename',
                             );
                             if (nextName != null && nextName.trim().isNotEmpty) {
                               await ref

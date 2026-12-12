@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -686,45 +689,43 @@ class _MessageBubble extends StatelessWidget {
         (isStreamingLast && isBuilderTurn) || message.writtenFiles.isNotEmpty;
     final steps = _buildMilestoneSteps();
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 14, right: 20),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.4),
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(
+          offset: Offset(0, (1 - value) * 6),
+          child: child,
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (message.content.isNotEmpty)
-            SelectableText(
-              message.content,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                height: 1.45,
-              ),
-            )
-          else if (isStreamingLast && activeFile == null)
-            Row(
-              children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: scheme.primary,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 14, right: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.4),
+          ),
+        ),
+        child: AnimatedSize(
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topLeft,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (message.content.isNotEmpty)
+                SelectableText(
+                  isStreamingLast ? '${message.content} ▌' : message.content,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    height: 1.45,
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  isBuilderTurn
-                      ? 'Thinking through your idea…'
-                      : 'Thinking…',
-                ),
-              ],
-            ),
+                )
+              else if (isStreamingLast && activeFile == null)
+                _ThinkingPhraseTicker(isBuilderTurn: isBuilderTurn),
           if (showMilestone)
             LiveMilestoneCard(
               steps: steps,
@@ -841,7 +842,9 @@ class _MessageBubble extends StatelessWidget {
               }).toList(),
             ),
           ],
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -886,5 +889,98 @@ class _MessageBubble extends StatelessWidget {
       return '${fmt(totalMs)} • 1st token ${fmt(firstTokenMs)}';
     }
     return fmt(totalMs);
+  }
+}
+
+class _ThinkingPhraseTicker extends StatefulWidget {
+  const _ThinkingPhraseTicker({required this.isBuilderTurn});
+
+  final bool isBuilderTurn;
+
+  @override
+  State<_ThinkingPhraseTicker> createState() => _ThinkingPhraseTickerState();
+}
+
+class _ThinkingPhraseTickerState extends State<_ThinkingPhraseTicker> {
+  static const _chatPhrases = [
+    'Warming up local model…',
+    'Reading your prompt…',
+    'Connecting thoughts…',
+    'Shaping a clear reply…',
+    'Almost ready…',
+  ];
+
+  static const _builderPhrases = [
+    'Understanding your idea…',
+    'Sketching app structure…',
+    'Planning clean components…',
+    'Preparing offline layout…',
+    'Drafting initial code…',
+  ];
+
+  late int _index;
+  Timer? _timer;
+
+  List<String> get _phrases =>
+      widget.isBuilderTurn ? _builderPhrases : _chatPhrases;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = Random().nextInt(_phrases.length);
+    _timer = Timer.periodic(const Duration(milliseconds: 1800), (_) {
+      if (!mounted) return;
+      setState(() => _index = (_index + 1) % _phrases.length);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final phrase = _phrases[_index % _phrases.length];
+    return Row(
+      children: [
+        SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: scheme.primary,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 280),
+            transitionBuilder: (child, anim) => FadeTransition(
+              opacity: anim,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.2),
+                  end: Offset.zero,
+                ).animate(anim),
+                child: child,
+              ),
+            ),
+            child: Align(
+              key: ValueKey(phrase),
+              alignment: Alignment.centerLeft,
+              child: Text(
+                phrase,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }

@@ -81,6 +81,7 @@ flutter:
   uses-material-design: true
 
   assets:
+    - assets/images/
     - assets/vendor/
     - assets/starters/portfolio/
     - assets/starters/expense_tracker/
