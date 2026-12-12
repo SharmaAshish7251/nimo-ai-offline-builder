@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/notifications_service.dart';
+import '../../data/db/app_database.dart';
 import '../../data/models/entities.dart';
 import '../../data/repositories/project_workspace.dart';
 import '../../state/app_providers.dart';
@@ -226,6 +227,78 @@ Future<void> showStorageCleanerSheet(BuildContext context, WidgetRef ref) async 
                     },
                     icon: const FaIcon(FontAwesomeIcons.broom, size: 14),
                     label: const Text('Clear Temp Cache'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: audit.modelsBytes == 0
+                        ? null
+                        : () async {
+                            final ok = await showConfirmPopup(
+                              context: ctx,
+                              title: 'Delete all downloaded models?',
+                              message:
+                                  'This frees ${fmt(audit.modelsBytes)} by removing all local .gguf model files.',
+                              confirmLabel: 'Delete Models',
+                              destructive: true,
+                            );
+                            if (!ok) return;
+                            final downloaded = ref
+                                .read(modelsProvider)
+                                .where((m) => m.isDownloaded)
+                                .toList();
+                            for (final m in downloaded) {
+                              await ref
+                                  .read(modelsProvider.notifier)
+                                  .deleteLocalModel(m);
+                            }
+                            audit = await ProjectWorkspace.instance
+                                .auditStorage();
+                            if (ctx.mounted) setModalState(() {});
+                          },
+                    icon: const FaIcon(FontAwesomeIcons.microchip, size: 14),
+                    label: Text('Delete All Models (${fmt(audit.modelsBytes)})'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Theme.of(ctx).colorScheme.error,
+                    ),
+                    onPressed: () async {
+                      final ok = await showConfirmPopup(
+                        context: ctx,
+                        title: 'Delete all chats & projects?',
+                        message:
+                            'This permanently deletes all local chats, projects, and generated files.',
+                        confirmLabel: 'Delete All',
+                        destructive: true,
+                      );
+                      if (!ok) return;
+                      final projects =
+                          List<Project>.from(ref.read(workspaceProvider).projects);
+                      for (final p in projects) {
+                        await ref
+                            .read(workspaceProvider.notifier)
+                            .deleteProject(p);
+                      }
+                      await AppDatabase.instance.deleteProject('__nimo_chat__');
+                      await ref
+                          .read(workspaceProvider.notifier)
+                          .startNewBlankProject();
+                      audit = await ProjectWorkspace.instance.auditStorage();
+                      if (ctx.mounted) setModalState(() {});
+                      ref.read(toastProvider.notifier).show(
+                        'All chats & projects deleted',
+                        kind: NimoToastKind.info,
+                      );
+                    },
+                    icon: const FaIcon(FontAwesomeIcons.trashCan, size: 14),
+                    label: const Text('Delete All Chats & Projects'),
                   ),
                 ),
               ],
