@@ -61,6 +61,24 @@ class ProjectWorkspace {
     return dir.path;
   }
 
+  Future<void> deleteProjectRoot({
+    required String projectId,
+    required String projectRoot,
+  }) async {
+    final base = await _baseDir();
+    final expectedRoot = p.normalize(p.join(base.path, 'projects', projectId));
+    final normalizedRoot = p.normalize(projectRoot);
+    if (normalizedRoot != expectedRoot) {
+      throw ArgumentError(
+        'Refusing to delete project outside its managed root.',
+      );
+    }
+    final dir = Directory(normalizedRoot);
+    if (dir.existsSync()) {
+      await dir.delete(recursive: true);
+    }
+  }
+
   Future<Map<String, String>> readProjectFiles(String projectRoot) async {
     final dir = Directory(projectRoot);
     if (!dir.existsSync()) return {};
@@ -197,7 +215,10 @@ class ProjectWorkspace {
     final archive = Archive();
     final rootDir = Directory(project.rootPath);
     if (rootDir.existsSync()) {
-      await for (final entity in rootDir.list(recursive: true, followLinks: false)) {
+      await for (final entity in rootDir.list(
+        recursive: true,
+        followLinks: false,
+      )) {
         if (entity is File) {
           final rel = p
               .relative(entity.path, from: project.rootPath)
@@ -210,7 +231,9 @@ class ProjectWorkspace {
 
     if (includeOfflineIcons && project.type == ProjectType.web) {
       try {
-        final vendorData = await rootBundle.load('assets/vendor/lucide-icons.js');
+        final vendorData = await rootBundle.load(
+          'assets/vendor/lucide-icons.js',
+        );
         final bytes = vendorData.buffer.asUint8List();
         archive.addFile(
           ArchiveFile('vendor/lucide-icons.js', bytes.length, bytes),
@@ -220,10 +243,14 @@ class ProjectWorkspace {
 
     final zipBytes = ZipEncoder().encode(archive);
     final exportsPath = await exportsDirPath();
-    final safeName = project.name
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
-    final outPath = p.join(exportsPath, '${safeName}_${project.id.substring(0, 6)}.zip');
+    final safeName = project.name.toLowerCase().replaceAll(
+      RegExp(r'[^a-z0-9]+'),
+      '_',
+    );
+    final outPath = p.join(
+      exportsPath,
+      '${safeName}_${project.id.substring(0, 6)}.zip',
+    );
     await File(outPath).writeAsBytes(zipBytes);
     return outPath;
   }
@@ -232,7 +259,9 @@ class ProjectWorkspace {
     final base = await _baseDir();
     return StorageAudit(
       sessionsBytes: await _dirSize(Directory(p.join(base.path, 'sessions'))),
-      tempExportsBytes: await _dirSize(Directory(p.join(base.path, 'tmp_build'))),
+      tempExportsBytes: await _dirSize(
+        Directory(p.join(base.path, 'tmp_build')),
+      ),
       modelsBytes: await _dirSize(Directory(p.join(base.path, 'models'))),
     );
   }

@@ -157,10 +157,7 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
               const SizedBox(height: 8),
               LinearProgressIndicator(),
               const SizedBox(height: 6),
-              Text(
-                _statusText!,
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
+              Text(_statusText!, style: Theme.of(ctx).textTheme.bodySmall),
             ],
             const SizedBox(height: 14),
             Text(
@@ -253,8 +250,13 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.tonalIcon(
-                          onPressed: _busy ? null : () => _pushGitHub(project, ws.files),
-                          icon: const FaIcon(FontAwesomeIcons.cloudArrowUp, size: 14),
+                          onPressed: _busy
+                              ? null
+                              : () => _pushGitHub(project, ws.files),
+                          icon: const FaIcon(
+                            FontAwesomeIcons.cloudArrowUp,
+                            size: 14,
+                          ),
                           label: const Text('Push Code to GitHub'),
                         ),
                       ),
@@ -300,10 +302,9 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
       files: ws.files,
     ).where((i) => i.isError).toList();
     if (issues.isNotEmpty) {
-      ref.read(toastProvider.notifier).show(
-        issues.first.message,
-        kind: NimoToastKind.error,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(issues.first.message, kind: NimoToastKind.error);
       return;
     }
 
@@ -316,9 +317,10 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
     await NativeBridge.instance.unloadModel();
 
     final exportsPath = await ProjectWorkspace.instance.exportsDirPath();
-    final safeName = project.name
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+    final safeName = project.name.toLowerCase().replaceAll(
+      RegExp(r'[^a-z0-9]+'),
+      '_',
+    );
     final outPath = p.join(exportsPath, '$safeName.$format');
     final theme = ref.read(themeProvider);
 
@@ -335,21 +337,23 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
       accentHex: theme.accentHex,
     );
 
-    await ref.read(buildsProvider.notifier).recordBuild(
-      BuildRecord(
-        id: _uuid.v4(),
-        projectId: project.id,
-        projectName: project.name,
-        format: format == 'aab'
-            ? BuildTargetFormat.aab
-            : BuildTargetFormat.apk,
-        pathUsed: 'web_wrapper',
-        status: res.success ? 'success' : 'staged',
-        outputPathOrUrl: res.outputPath,
-        logSummary: res.log,
-        createdAt: DateTime.now(),
-      ),
-    );
+    await ref
+        .read(buildsProvider.notifier)
+        .recordBuild(
+          BuildRecord(
+            id: _uuid.v4(),
+            projectId: project.id,
+            projectName: project.name,
+            format: format == 'aab'
+                ? BuildTargetFormat.aab
+                : BuildTargetFormat.apk,
+            pathUsed: 'web_wrapper',
+            status: res.success ? 'success' : 'staged',
+            outputPathOrUrl: res.outputPath,
+            logSummary: res.log,
+            createdAt: DateTime.now(),
+          ),
+        );
 
     if (!mounted) return;
     setState(() {
@@ -368,8 +372,7 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
       await showCelebrationPopup(
         context: context,
         title: 'Your App is Ready!',
-        subtitle:
-            'Built ${format.toUpperCase()} 100% locally on your phone.',
+        subtitle: 'Built ${format.toUpperCase()} 100% locally on your phone.',
         copyableValue: res.outputPath,
         primaryLabel: 'Share / Install ${format.toUpperCase()}',
         onPrimary: () => SharePlus.instance.share(
@@ -380,10 +383,12 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
         ),
       );
     } else {
-      ref.read(toastProvider.notifier).show(
-        'Web bundle staged; bundle assets/templates/webview_base.$format from Spike S2/S3 to emit signed $format.',
-        kind: NimoToastKind.warning,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            'Could not build $format: bundled base template is missing.',
+            kind: NimoToastKind.error,
+          );
     }
   }
 
@@ -395,19 +400,21 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
     final zipPath = await ProjectWorkspace.instance.exportProjectZip(
       project: project,
     );
-    await ref.read(buildsProvider.notifier).recordBuild(
-      BuildRecord(
-        id: _uuid.v4(),
-        projectId: project.id,
-        projectName: project.name,
-        format: BuildTargetFormat.zip,
-        pathUsed: 'zip',
-        status: 'success',
-        outputPathOrUrl: zipPath,
-        logSummary: 'Exported ZIP with offline assets',
-        createdAt: DateTime.now(),
-      ),
-    );
+    await ref
+        .read(buildsProvider.notifier)
+        .recordBuild(
+          BuildRecord(
+            id: _uuid.v4(),
+            projectId: project.id,
+            projectName: project.name,
+            format: BuildTargetFormat.zip,
+            pathUsed: 'zip',
+            status: 'success',
+            outputPathOrUrl: zipPath,
+            logSummary: 'Exported ZIP with offline assets',
+            createdAt: DateTime.now(),
+          ),
+        );
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -428,10 +435,12 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
   Future<void> _pushGitHub(Project project, Map<String, String> files) async {
     final secrets = SecretScanner.scanFiles(files);
     if (secrets.isNotEmpty) {
-      ref.read(toastProvider.notifier).show(
-        'Blocked: ${secrets.first.kind} found in ${secrets.first.filePath}',
-        kind: NimoToastKind.error,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            'Blocked: ${secrets.first.kind} found in ${secrets.first.filePath}',
+            kind: NimoToastKind.error,
+          );
       return;
     }
 
@@ -458,19 +467,21 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
       files: files,
     );
 
-    await ref.read(buildsProvider.notifier).recordBuild(
-      BuildRecord(
-        id: _uuid.v4(),
-        projectId: project.id,
-        projectName: project.name,
-        format: BuildTargetFormat.github,
-        pathUsed: 'github_api',
-        status: res.success ? 'success' : 'failed',
-        outputPathOrUrl: res.url,
-        logSummary: res.message,
-        createdAt: DateTime.now(),
-      ),
-    );
+    await ref
+        .read(buildsProvider.notifier)
+        .recordBuild(
+          BuildRecord(
+            id: _uuid.v4(),
+            projectId: project.id,
+            projectName: project.name,
+            format: BuildTargetFormat.github,
+            pathUsed: 'github_api',
+            status: res.success ? 'success' : 'failed',
+            outputPathOrUrl: res.url,
+            logSummary: res.message,
+            createdAt: DateTime.now(),
+          ),
+        );
 
     if (!mounted) return;
     setState(() {
@@ -485,26 +496,25 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
         subtitle: res.message,
         copyableValue: res.url,
         primaryLabel: 'Open Repository',
-        onPrimary: () => launchUrl(
-          Uri.parse(res.url),
-          mode: LaunchMode.externalApplication,
-        ),
+        onPrimary: () =>
+            launchUrl(Uri.parse(res.url), mode: LaunchMode.externalApplication),
       );
     } else {
-      ref.read(toastProvider.notifier).show(
-        res.message,
-        kind: NimoToastKind.error,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(res.message, kind: NimoToastKind.error);
     }
   }
 
   Future<void> _deployVercel(Project project, Map<String, String> files) async {
     final secrets = SecretScanner.scanFiles(files);
     if (secrets.isNotEmpty) {
-      ref.read(toastProvider.notifier).show(
-        'Blocked: ${secrets.first.kind} found in ${secrets.first.filePath}',
-        kind: NimoToastKind.error,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            'Blocked: ${secrets.first.kind} found in ${secrets.first.filePath}',
+            kind: NimoToastKind.error,
+          );
       return;
     }
 
@@ -526,19 +536,21 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
       files: files,
     );
 
-    await ref.read(buildsProvider.notifier).recordBuild(
-      BuildRecord(
-        id: _uuid.v4(),
-        projectId: project.id,
-        projectName: project.name,
-        format: BuildTargetFormat.vercel,
-        pathUsed: 'vercel_api',
-        status: res.success ? 'success' : 'failed',
-        outputPathOrUrl: res.url,
-        logSummary: res.message,
-        createdAt: DateTime.now(),
-      ),
-    );
+    await ref
+        .read(buildsProvider.notifier)
+        .recordBuild(
+          BuildRecord(
+            id: _uuid.v4(),
+            projectId: project.id,
+            projectName: project.name,
+            format: BuildTargetFormat.vercel,
+            pathUsed: 'vercel_api',
+            status: res.success ? 'success' : 'failed',
+            outputPathOrUrl: res.url,
+            logSummary: res.message,
+            createdAt: DateTime.now(),
+          ),
+        );
 
     if (!mounted) return;
     setState(() {
@@ -553,16 +565,13 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
         subtitle: 'Your app is now deployed and shareable online.',
         copyableValue: res.url,
         primaryLabel: 'Open Live Site',
-        onPrimary: () => launchUrl(
-          Uri.parse(res.url),
-          mode: LaunchMode.externalApplication,
-        ),
+        onPrimary: () =>
+            launchUrl(Uri.parse(res.url), mode: LaunchMode.externalApplication),
       );
     } else {
-      ref.read(toastProvider.notifier).show(
-        res.message,
-        kind: NimoToastKind.error,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(res.message, kind: NimoToastKind.error);
     }
   }
 }

@@ -39,14 +39,15 @@ class PublishResult {
 /// Lightweight pure-HTTPS client for GitHub Push & Vercel Live Deploy (<5 MB RAM, 0 CLI binaries).
 class PublishService {
   PublishService({Dio? dio, SecureVault? vault})
-      : _dio = dio ??
-            Dio(
-              BaseOptions(
-                connectTimeout: const Duration(seconds: 20),
-                receiveTimeout: const Duration(seconds: 40),
-              ),
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 20),
+              receiveTimeout: const Duration(seconds: 40),
             ),
-        _vault = vault ?? SecureVault();
+          ),
+      _vault = vault ?? SecureVault();
 
   final Dio _dio;
   final SecureVault _vault;
@@ -76,7 +77,7 @@ class PublishService {
   }
 
   Future<({bool connected, String? login, String? error})>
-      pollGitHubDeviceToken(GitHubDeviceCode code) async {
+  pollGitHubDeviceToken(GitHubDeviceCode code) async {
     final resp = await _dio.post<Map<String, dynamic>>(
       'https://github.com/login/oauth/access_token',
       data: {
@@ -99,7 +100,7 @@ class PublishService {
   }
 
   Future<({bool connected, String? login, String? error})>
-      connectGitHubWithToken(String token) async {
+  connectGitHubWithToken(String token) async {
     try {
       final me = await _dio.get<Map<String, dynamic>>(
         'https://api.github.com/user',
@@ -126,13 +127,11 @@ class PublishService {
   }
 
   Future<({bool connected, String? login, String? error})>
-      connectVercelWithToken(String token) async {
+  connectVercelWithToken(String token) async {
     try {
       final me = await _dio.get<Map<String, dynamic>>(
         'https://api.vercel.com/v2/user',
-        options: Options(
-          headers: {'Authorization': 'Bearer ${token.trim()}'},
-        ),
+        options: Options(headers: {'Authorization': 'Bearer ${token.trim()}'}),
       );
       final user = me.data?['user'] as Map<String, dynamic>?;
       final username =
@@ -269,7 +268,8 @@ class PublishService {
       return PublishResult(
         success: false,
         url: '',
-        message: e.response?.data?.toString() ?? e.message ?? 'GitHub push failed',
+        message:
+            e.response?.data?.toString() ?? e.message ?? 'GitHub push failed',
       );
     }
   }
@@ -322,11 +322,7 @@ class PublishService {
             validateStatus: (s) => s == 200 || s == 201,
           ),
         );
-        manifest.add({
-          'file': entry.key,
-          'sha': digest,
-          'size': bytes.length,
-        });
+        manifest.add({'file': entry.key, 'sha': digest, 'size': bytes.length});
       }
 
       final depResp = await _dio.post<Map<String, dynamic>>(
@@ -342,24 +338,40 @@ class PublishService {
       final depId = depResp.data?['id'] as String?;
       var liveUrl = depResp.data?['url'] as String?;
 
-      if (depId != null) {
-        for (var i = 0; i < 12; i++) {
-          await Future<void>.delayed(const Duration(seconds: 2));
-          final poll = await _dio.get<Map<String, dynamic>>(
-            'https://api.vercel.com/v13/deployments/$depId',
-            options: Options(headers: headers),
+      if (depId == null) {
+        return PublishResult(
+          success: false,
+          url: '',
+          message: 'Vercel did not return a deployment ID.',
+        );
+      }
+
+      String? finalState;
+      for (var i = 0; i < 12; i++) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        final poll = await _dio.get<Map<String, dynamic>>(
+          'https://api.vercel.com/v13/deployments/$depId',
+          options: Options(headers: headers),
+        );
+        final state = poll.data?['readyState'] as String?;
+        finalState = state;
+        liveUrl = (poll.data?['url'] as String?) ?? liveUrl;
+        if (state == 'READY') break;
+        if (state == 'ERROR' || state == 'CANCELED') {
+          return PublishResult(
+            success: false,
+            url: '',
+            message: 'Vercel deployment state: $state',
           );
-          final state = poll.data?['readyState'] as String?;
-          liveUrl = (poll.data?['url'] as String?) ?? liveUrl;
-          if (state == 'READY') break;
-          if (state == 'ERROR' || state == 'CANCELED') {
-            return PublishResult(
-              success: false,
-              url: '',
-              message: 'Vercel deployment state: $state',
-            );
-          }
         }
+      }
+      if (finalState != 'READY') {
+        return PublishResult(
+          success: false,
+          url: '',
+          message:
+              'Vercel deployment timed out after polling (state: ${finalState ?? 'UNKNOWN'}).',
+        );
       }
 
       final fullUrl = liveUrl == null
@@ -374,7 +386,8 @@ class PublishService {
       return PublishResult(
         success: false,
         url: '',
-        message: e.response?.data?.toString() ?? e.message ?? 'Vercel deploy failed',
+        message:
+            e.response?.data?.toString() ?? e.message ?? 'Vercel deploy failed',
       );
     }
   }

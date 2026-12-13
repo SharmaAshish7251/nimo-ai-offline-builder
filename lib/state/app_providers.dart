@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -51,10 +52,10 @@ class ThemeController extends Notifier<ThemeSettingsState> {
     final codeSize = prefs.getDouble(_codeFontKey) ?? 13.0;
 
     state = ThemeSettingsState(
-      mode: AppAppearanceMode.values[
-          modeIdx.clamp(0, AppAppearanceMode.values.length - 1)],
-      palette: AppAccentPalette.values[
-          paletteIdx.clamp(0, AppAccentPalette.values.length - 1)],
+      mode: AppAppearanceMode
+          .values[modeIdx.clamp(0, AppAppearanceMode.values.length - 1)],
+      palette: AppAccentPalette
+          .values[paletteIdx.clamp(0, AppAccentPalette.values.length - 1)],
       useDynamicColor: dynamicColor,
       codeFontSize: codeSize.clamp(10.0, 24.0),
     );
@@ -189,10 +190,7 @@ class DeviceProfileController extends Notifier<DeviceProfile> {
 }
 
 class IntegrationsState {
-  const IntegrationsState({
-    this.githubLogin,
-    this.vercelLogin,
-  });
+  const IntegrationsState({this.githubLogin, this.vercelLogin});
 
   final String? githubLogin;
   final String? vercelLogin;
@@ -238,10 +236,9 @@ class IntegrationsController extends Notifier<IntegrationsState> {
   }
 }
 
-final modelsProvider =
-    NotifierProvider<ModelsController, List<LocalModelInfo>>(
-      ModelsController.new,
-    );
+final modelsProvider = NotifierProvider<ModelsController, List<LocalModelInfo>>(
+  ModelsController.new,
+);
 
 class ModelsController extends Notifier<List<LocalModelInfo>> {
   StreamSubscription<ModelDownloadUpdate>? _sub;
@@ -339,10 +336,12 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
       hfToken: token,
     );
     if (!ok) {
-      ref.read(toastProvider.notifier).show(
-        'Could not enqueue download for ${model.displayName}.',
-        kind: NimoToastKind.error,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            'Could not enqueue download for ${model.displayName}.',
+            kind: NimoToastKind.error,
+          );
     }
   }
 
@@ -358,10 +357,12 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
     }
     await AppDatabase.instance.deleteModelRecord(model.id);
     await reloadFromDb();
-    ref.read(toastProvider.notifier).show(
-      'Removed ${model.displayName} from device',
-      kind: NimoToastKind.info,
-    );
+    ref
+        .read(toastProvider.notifier)
+        .show(
+          'Removed ${model.displayName} from device',
+          kind: NimoToastKind.info,
+        );
   }
 
   Future<void> pause(String modelId) =>
@@ -397,10 +398,12 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
       nThreads: profile.recommendedThreads,
       isLowRam4Gb: profile.tier == DeviceRamTier.low4Gb,
     );
-    ref.read(toastProvider.notifier).show(
-      res.loaded ? '${model.displayName} ready — offline' : res.message,
-      kind: res.loaded ? NimoToastKind.success : NimoToastKind.info,
-    );
+    ref
+        .read(toastProvider.notifier)
+        .show(
+          res.loaded ? '${model.displayName} ready — offline' : res.message,
+          kind: res.loaded ? NimoToastKind.success : NimoToastKind.info,
+        );
   }
 
   void _handleDownloadUpdate(ModelDownloadUpdate update) {
@@ -415,10 +418,9 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
     }).toList();
 
     if (update.error != null) {
-      ref.read(toastProvider.notifier).show(
-        update.error!,
-        kind: NimoToastKind.error,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(update.error!, kind: NimoToastKind.error);
     } else if (update.localPath != null) {
       reloadFromDb().then((_) {
         final pulled = state.where((m) => m.id == update.modelId).firstOrNull;
@@ -426,10 +428,12 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
           activateModel(pulled);
         }
       });
-      ref.read(toastProvider.notifier).show(
-        'Model pulled, verified & activating offline…',
-        kind: NimoToastKind.success,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            'Model pulled, verified & activating offline…',
+            kind: NimoToastKind.success,
+          );
     }
   }
 }
@@ -469,11 +473,13 @@ class InboxController extends Notifier<List<NotificationInboxItem>> {
     refresh();
     _sub = NotificationsService.instance.foregroundPushes.listen((item) {
       refresh();
-      ref.read(toastProvider.notifier).show(
-        '${item.title}: ${item.body}',
-        kind: NimoToastKind.remotePush,
-        topPosition: true,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            '${item.title}: ${item.body}',
+            kind: NimoToastKind.remotePush,
+            topPosition: true,
+          );
     });
     return const [];
   }
@@ -560,8 +566,9 @@ class WorkspaceState {
   }) {
     return WorkspaceState(
       projects: projects ?? this.projects,
-      activeProject:
-          clearActiveProject ? null : (activeProject ?? this.activeProject),
+      activeProject: clearActiveProject
+          ? null
+          : (activeProject ?? this.activeProject),
       activeTab: activeTab ?? this.activeTab,
       hasUnreadCode: hasUnreadCode ?? this.hasUnreadCode,
       hasUnreadPreview: hasUnreadPreview ?? this.hasUnreadPreview,
@@ -578,8 +585,9 @@ class WorkspaceState {
           completedStreamingFiles ?? this.completedStreamingFiles,
       streamingMessageId: streamingMessageId ?? this.streamingMessageId,
       previewVersion: previewVersion ?? this.previewVersion,
-      previewError:
-          clearPreviewError ? null : (previewError ?? this.previewError),
+      previewError: clearPreviewError
+          ? null
+          : (previewError ?? this.previewError),
       tapToEditMode: tapToEditMode ?? this.tapToEditMode,
       matchThemeOnPreview: matchThemeOnPreview ?? this.matchThemeOnPreview,
       assistantMode: assistantMode ?? this.assistantMode,
@@ -588,10 +596,9 @@ class WorkspaceState {
   }
 }
 
-final workspaceProvider =
-    NotifierProvider<WorkspaceController, WorkspaceState>(
-      WorkspaceController.new,
-    );
+final workspaceProvider = NotifierProvider<WorkspaceController, WorkspaceState>(
+  WorkspaceController.new,
+);
 
 class WorkspaceController extends Notifier<WorkspaceState> {
   final SentinelStreamParser _parser = SentinelStreamParser();
@@ -632,6 +639,87 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         selectTab(2);
       }
     });
+    final status = await NativeBridge.instance.getServiceStatus();
+    final sessionsDir = status?['sessionsDir'] as String?;
+    final activeSessionId = status?['activeSessionId'] as String?;
+    final isRunning = status?['isRunning'] == true;
+
+    final streamingMessage = state.messages
+        .where(
+          (m) => m.role == 'assistant' && m.status == MessageStatus.streaming,
+        )
+        .lastOrNull;
+    final sessionId =
+        (isRunning ? activeSessionId : null) ?? streamingMessage?.id;
+
+    if (sessionId == null ||
+        sessionId.isEmpty ||
+        sessionsDir == null ||
+        sessionsDir.isEmpty) {
+      return;
+    }
+
+    final message = state.messages.where((m) => m.id == sessionId).firstOrNull;
+    _latestSeq = message?.lastAckedSeq ?? 0;
+    _genStopwatch
+      ..reset()
+      ..start();
+    _firstTokenMs = null;
+    _parser.reset();
+    _loopDetector.reset();
+    _pendingBatch.clear();
+    state = state.copyWith(
+      isGenerating: isRunning,
+      streamingMessageId: sessionId,
+      isBuilderTurn: message?.writtenFiles.isNotEmpty == true,
+    );
+
+    final events = await NativeBridge.instance.replaySessionJournal(
+      journalPath: p.join(sessionsDir, '$sessionId.jsonl'),
+      sessionId: sessionId,
+      afterSeq: _latestSeq,
+    );
+    for (final event in events) {
+      _onTokenEvent(event);
+    }
+
+    if (!isRunning && events.isNotEmpty) {
+      final doneEvent = events.where((event) => event.isDone).lastOrNull;
+      if (doneEvent == null) {
+        await _markRecoveredGenerationStopped(
+          sessionId,
+          'Generation stopped when the app was closed.',
+        );
+      }
+    } else if (!isRunning && events.isEmpty && streamingMessage != null) {
+      await _markRecoveredGenerationStopped(
+        sessionId,
+        'Generation did not finish before the app was closed.',
+      );
+    }
+  }
+
+  Future<void> _markRecoveredGenerationStopped(
+    String sessionId,
+    String notice,
+  ) async {
+    final updatedMessages = state.messages.map((message) {
+      if (message.id != sessionId) return message;
+      return message.copyWith(
+        content: message.content.isEmpty ? notice : message.content,
+        status: MessageStatus.stopped,
+      );
+    }).toList();
+    for (final message in updatedMessages.where(
+      (message) => message.id == sessionId,
+    )) {
+      await AppDatabase.instance.upsertMessage(message);
+    }
+    state = state.copyWith(
+      messages: updatedMessages,
+      isGenerating: false,
+      clearStreamingFile: true,
+    );
   }
 
   void selectTab(int index) {
@@ -699,10 +787,12 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     );
     await openProject(project);
     selectTab(2); // Jump straight into playable Preview for 30s Aha! moment
-    ref.read(toastProvider.notifier).show(
-      '${starter.title} ready to preview & export',
-      kind: NimoToastKind.success,
-    );
+    ref
+        .read(toastProvider.notifier)
+        .show(
+          '${starter.title} ready to preview & export',
+          kind: NimoToastKind.success,
+        );
   }
 
   Future<void> openProject(Project project) async {
@@ -760,6 +850,10 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   Future<void> deleteProject(Project project) async {
+    await ProjectWorkspace.instance.deleteProjectRoot(
+      projectId: project.id,
+      projectRoot: project.rootPath,
+    );
     await AppDatabase.instance.deleteProject(project.id);
     final remaining = await AppDatabase.instance.listProjects();
     if (remaining.isNotEmpty) {
@@ -831,10 +925,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       files: files,
       previewVersion: state.previewVersion + 1,
     );
-    ref.read(toastProvider.notifier).show(
-      'Reverted $path',
-      kind: NimoToastKind.success,
-    );
+    ref
+        .read(toastProvider.notifier)
+        .show('Reverted $path', kind: NimoToastKind.success);
   }
 
   Future<void> sendPrompt(
@@ -914,7 +1007,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     );
 
     final models = ref.read(modelsProvider);
-    final activeModel = models.where((m) => m.isActive && m.isDownloaded).firstOrNull;
+    final activeModel = models
+        .where((m) => m.isActive && m.isDownloaded)
+        .firstOrNull;
     if (activeModel == null) {
       await _finishAssistantWithNotice(
         assistantMsg,
@@ -923,7 +1018,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       return;
     }
 
-    final loadCheck = await ref.read(modelsProvider.notifier).ensureLoaded(activeModel);
+    final loadCheck = await ref
+        .read(modelsProvider.notifier)
+        .ensureLoaded(activeModel);
     if (!loadCheck.ok) {
       await _finishAssistantWithNotice(assistantMsg, loadCheck.message);
       return;
@@ -942,7 +1039,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
             matchTheme: state.matchThemeOnPreview,
           )
         : PromptBuilder.buildChatPrompt(
-            recentMessages: state.messages.where((m) => m.id != assistantId).toList(),
+            recentMessages: state.messages
+                .where((m) => m.id != assistantId)
+                .toList(),
             userMessage: text,
             activeModelName: activeModel.displayName,
           );
@@ -974,10 +1073,12 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
   Future<void> triggerAutoFix(String errorText) async {
     if (!_autoFixGuard.canAttemptFix(errorText)) {
-      ref.read(toastProvider.notifier).show(
-        'Auto-fix limit (2 tries) reached for this error. Check Code or Undo.',
-        kind: NimoToastKind.warning,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            'Auto-fix limit (2 tries) reached for this error. Check Code or Undo.',
+            kind: NimoToastKind.warning,
+          );
       return;
     }
     _autoFixGuard.recordAttempt(errorText);
@@ -1090,92 +1191,133 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   Future<void> _completeStream({required bool isStopped, String? error}) async {
-    _genStopwatch.stop();
-    final elapsedMs = _genStopwatch.elapsedMilliseconds;
-    final firstTokenMs = _firstTokenMs;
+    try {
+      _genStopwatch.stop();
+      final elapsedMs = _genStopwatch.elapsedMilliseconds;
+      final firstTokenMs = _firstTokenMs;
 
-    if (error != null) {
-      AppLogger.instance.error(LogCategory.inference, 'TokenStream', error);
-    } else {
-      AppLogger.instance.info(
+      if (error != null) {
+        AppLogger.instance.error(LogCategory.inference, 'TokenStream', error);
+      } else {
+        AppLogger.instance.info(
+          LogCategory.inference,
+          'TokenStream',
+          'Stream finished in ${(elapsedMs / 1000).toStringAsFixed(2)}s (firstToken=${firstTokenMs != null ? "${(firstTokenMs / 1000).toStringAsFixed(2)}s" : "n/a"}, stopped=$isStopped, files=${state.files.length})',
+        );
+      }
+      final project = state.activeProject;
+      final msgId = state.streamingMessageId;
+
+      if (!state.isBuilderTurn && msgId != null) {
+        final finalMessages = state.messages.map((m) {
+          if (m.id != msgId) return m;
+          return m.copyWith(
+            content: error != null && m.content.isEmpty ? error : m.content,
+            status: error != null
+                ? MessageStatus.error
+                : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
+            responseTimeMs: elapsedMs,
+            firstTokenMs: firstTokenMs,
+          );
+        }).toList();
+        for (final m in finalMessages.where((m) => m.id == msgId)) {
+          await AppDatabase.instance.upsertMessage(m);
+        }
+        state = state.copyWith(
+          messages: finalMessages,
+          isGenerating: false,
+          clearStreamingFile: true,
+        );
+        return;
+      }
+
+      if (project != null && msgId != null) {
+        for (final entry in state.files.entries) {
+          await ProjectWorkspace.instance.writeSafeProjectFile(
+            projectId: project.id,
+            projectRoot: project.rootPath,
+            relativePath: entry.key,
+            content: entry.value,
+            checkpointMessageId: msgId,
+          );
+        }
+
+        // Run fast pre-flight static check
+        final issues = PreflightValidator.validate(
+          projectType: project.type,
+          files: state.files,
+        );
+        final firstError = issues.where((i) => i.isError).firstOrNull;
+
+        final finalMessages = state.messages.map((m) {
+          if (m.id != msgId) return m;
+          return m.copyWith(
+            content: error != null && m.content.isEmpty ? error : m.content,
+            status: error != null
+                ? MessageStatus.error
+                : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
+            responseTimeMs: elapsedMs,
+            firstTokenMs: firstTokenMs,
+            followUpChips: error == null && !isStopped
+                ? const [
+                    'Add dark mode',
+                    'Make buttons bigger',
+                    'Save data offline',
+                  ]
+                : const [],
+          );
+        }).toList();
+
+        for (final m in finalMessages.where((m) => m.id == msgId)) {
+          await AppDatabase.instance.upsertMessage(m);
+        }
+
+        state = state.copyWith(
+          messages: finalMessages,
+          isGenerating: false,
+          clearStreamingFile: true,
+          hasUnreadPreview: state.activeTab != 2,
+          previewVersion: state.previewVersion + 1,
+          previewError: firstError?.message,
+        );
+      } else {
+        state = state.copyWith(isGenerating: false, clearStreamingFile: true);
+      }
+    } catch (e) {
+      AppLogger.instance.error(
         LogCategory.inference,
-        'TokenStream',
-        'Stream finished in ${(elapsedMs / 1000).toStringAsFixed(2)}s (firstToken=${firstTokenMs != null ? "${(firstTokenMs / 1000).toStringAsFixed(2)}s" : "n/a"}, stopped=$isStopped, files=${state.files.length})',
+        'Workspace',
+        'Failed to complete generation: $e',
       );
-    }
-    final project = state.activeProject;
-    final msgId = state.streamingMessageId;
-
-    if (!state.isBuilderTurn && msgId != null) {
-      final finalMessages = state.messages.map((m) {
-        if (m.id != msgId) return m;
-        return m.copyWith(
-          content: error != null && m.content.isEmpty ? error : m.content,
-          status: error != null
-              ? MessageStatus.error
-              : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
-          responseTimeMs: elapsedMs,
-          firstTokenMs: firstTokenMs,
+      final msgId = state.streamingMessageId;
+      if (msgId != null) {
+        final finalMessages = state.messages.map((m) {
+          if (m.id != msgId) return m;
+          return m.copyWith(
+            content: m.content.isEmpty
+                ? 'Could not save the generated response.'
+                : m.content,
+            status: MessageStatus.error,
+          );
+        }).toList();
+        for (final m in finalMessages.where((m) => m.id == msgId)) {
+          try {
+            await AppDatabase.instance.upsertMessage(m);
+          } catch (_) {}
+        }
+        state = state.copyWith(
+          messages: finalMessages,
+          isGenerating: false,
+          clearStreamingFile: true,
+          previewError: 'Could not save the generated response.',
         );
-      }).toList();
-      for (final m in finalMessages.where((m) => m.id == msgId)) {
-        await AppDatabase.instance.upsertMessage(m);
+      } else {
+        state = state.copyWith(isGenerating: false, clearStreamingFile: true);
       }
-      state = state.copyWith(
-        messages: finalMessages,
-        isGenerating: false,
-        clearStreamingFile: true,
-      );
-      return;
-    }
-
-    if (project != null && msgId != null) {
-      for (final entry in state.files.entries) {
-        await ProjectWorkspace.instance.writeSafeProjectFile(
-          projectId: project.id,
-          projectRoot: project.rootPath,
-          relativePath: entry.key,
-          content: entry.value,
-          checkpointMessageId: msgId,
-        );
+    } finally {
+      if (state.isGenerating) {
+        state = state.copyWith(isGenerating: false, clearStreamingFile: true);
       }
-
-      // Run fast pre-flight static check
-      final issues = PreflightValidator.validate(
-        projectType: project.type,
-        files: state.files,
-      );
-      final firstError = issues.where((i) => i.isError).firstOrNull;
-
-      final finalMessages = state.messages.map((m) {
-        if (m.id != msgId) return m;
-        return m.copyWith(
-          content: error != null && m.content.isEmpty ? error : m.content,
-          status: error != null
-              ? MessageStatus.error
-              : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
-          responseTimeMs: elapsedMs,
-          firstTokenMs: firstTokenMs,
-          followUpChips: error == null && !isStopped
-              ? const ['Add dark mode', 'Make buttons bigger', 'Save data offline']
-              : const [],
-        );
-      }).toList();
-
-      for (final m in finalMessages.where((m) => m.id == msgId)) {
-        await AppDatabase.instance.upsertMessage(m);
-      }
-
-      state = state.copyWith(
-        messages: finalMessages,
-        isGenerating: false,
-        clearStreamingFile: true,
-        hasUnreadPreview: state.activeTab != 2,
-        previewVersion: state.previewVersion + 1,
-        previewError: firstError?.message,
-      );
-    } else {
-      state = state.copyWith(isGenerating: false, clearStreamingFile: true);
     }
   }
 
@@ -1199,7 +1341,10 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   String _deriveTitle(String prompt) {
-    final words = prompt.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).take(3);
+    final words = prompt
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .take(3);
     final raw = words.join(' ');
     return raw.isEmpty ? 'New App' : raw;
   }

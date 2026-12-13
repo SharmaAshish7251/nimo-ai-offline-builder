@@ -22,14 +22,8 @@ class _NimoAiAppState extends ConsumerState<NimoAiApp> {
   late final GoRouter _router = GoRouter(
     initialLocation: widget.showOnboarding ? '/onboarding' : '/',
     routes: [
-      GoRoute(
-        path: '/onboarding',
-        builder: (_, _) => const OnboardingScreen(),
-      ),
-      GoRoute(
-        path: '/',
-        builder: (_, _) => const WorkspaceShell(),
-      ),
+      GoRoute(path: '/onboarding', builder: (_, _) => const OnboardingScreen()),
+      GoRoute(path: '/', builder: (_, _) => const WorkspaceShell()),
     ],
   );
 
@@ -59,8 +53,9 @@ class _NimoAiAppState extends ConsumerState<NimoAiApp> {
   Widget build(BuildContext context) {
     final themeSettings = ref.watch(themeProvider);
     final isAmoled = themeSettings.mode == AppAppearanceMode.amoled;
-    final dynamicSeed =
-        themeSettings.useDynamicColor ? _dynamicSeedColor : null;
+    final dynamicSeed = themeSettings.useDynamicColor
+        ? _dynamicSeedColor
+        : null;
 
     final lightDynamic = dynamicSeed != null
         ? ColorScheme.fromSeed(

@@ -21,13 +21,14 @@ class HfRepoSearchHit {
 
 class HfModelPullService {
   HfModelPullService({Dio? dio})
-      : _dio = dio ??
-            Dio(
-              BaseOptions(
-                connectTimeout: const Duration(seconds: 15),
-                receiveTimeout: const Duration(seconds: 25),
-              ),
-            );
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 15),
+              receiveTimeout: const Duration(seconds: 25),
+            ),
+          );
 
   final Dio _dio;
 
@@ -111,10 +112,10 @@ class HfModelPullService {
 
   static ({String repo, String tag})? normalizeOllamaSpec(String raw) {
     var trimmed = raw.trim().toLowerCase();
-    if (trimmed.isEmpty || trimmed.contains(' ')) return null;
     if (trimmed.startsWith('ollama pull ')) {
       trimmed = trimmed.substring('ollama pull '.length).trim();
     }
+    if (trimmed.isEmpty || trimmed.contains(' ')) return null;
     final parts = trimmed.split(':');
     final namePart = parts.first;
     final tag = parts.length > 1 && parts[1].isNotEmpty ? parts[1] : 'latest';
@@ -147,9 +148,10 @@ class HfModelPullService {
     final shortName = repo.startsWith('library/')
         ? repo.substring('library/'.length)
         : repo;
-    final sanitizedId = '${shortName}_$tag'
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+    final sanitizedId = '${shortName}_$tag'.toLowerCase().replaceAll(
+      RegExp(r'[^a-z0-9]+'),
+      '_',
+    );
     final minRam = estimateMinRamGb(sizeBytes);
     final isCoder =
         shortName.contains('coder') || shortName.contains('codellama');
@@ -178,7 +180,8 @@ class HfModelPullService {
     final license = _extractLicense(data);
     final siblings = (data['siblings'] as List<dynamic>?) ?? const [];
     final results = <LocalModelInfo>[];
-    final isCoder = repoId.toLowerCase().contains('coder') ||
+    final isCoder =
+        repoId.toLowerCase().contains('coder') ||
         repoId.toLowerCase().contains('code');
 
     for (final raw in siblings) {
@@ -195,9 +198,10 @@ class HfModelPullService {
       final minRamGb = estimateMinRamGb(sizeBytes);
       final quantLabel = _extractQuantTag(filename);
       final shortRepo = repoId.contains('/') ? repoId.split('/').last : repoId;
-      final sanitizedId = '${repoId}_$filename'
-          .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+      final sanitizedId = '${repoId}_$filename'.toLowerCase().replaceAll(
+        RegExp(r'[^a-z0-9]+'),
+        '_',
+      );
 
       results.add(
         LocalModelInfo(
@@ -206,8 +210,7 @@ class HfModelPullService {
           tierLabel: 'Hugging Face • ${minRamGb}GB+ RAM',
           hfRepo: repoId,
           filename: filename,
-          downloadUrl:
-              'https://huggingface.co/$repoId/resolve/main/$filename',
+          downloadUrl: 'https://huggingface.co/$repoId/resolve/main/$filename',
           sizeBytes: sizeBytes,
           minRamGb: minRamGb,
           recommendedCtx: minRamGb <= 4 ? 2048 : 4096,
@@ -245,14 +248,17 @@ class HfModelPullService {
       'github.com' || 'objects.githubusercontent.com' => 'GitHub Release',
       _ => uri.host,
     };
-    final repo = (uri.host == 'huggingface.co' || uri.host == 'modelscope.cn') &&
+    final repo =
+        (uri.host == 'huggingface.co' || uri.host == 'modelscope.cn') &&
             uri.pathSegments.length >= 2
         ? '${uri.pathSegments[0]}/${uri.pathSegments[1]}'
         : uri.host;
-    final sanitizedId = filename
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
-    final isCoder = filename.toLowerCase().contains('coder') ||
+    final sanitizedId = filename.toLowerCase().replaceAll(
+      RegExp(r'[^a-z0-9]+'),
+      '_',
+    );
+    final isCoder =
+        filename.toLowerCase().contains('coder') ||
         filename.toLowerCase().contains('code');
 
     return LocalModelInfo(
