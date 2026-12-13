@@ -110,6 +110,30 @@ class SentinelStreamParser {
     );
   }
 
+  static ({String path, String content})? recoverSingleWebCodeFence(
+    String raw,
+  ) {
+    final matches = RegExp(
+      r'```(html?|css|javascript|js)\s*\r?\n([\s\S]*?)```',
+      caseSensitive: false,
+    ).allMatches(raw).toList();
+    if (matches.length != 1) return null;
+
+    final match = matches.single;
+    final language = match.group(1)!.toLowerCase();
+    final path = switch (language) {
+      'html' || 'htm' => 'index.html',
+      'css' => 'style.css',
+      'javascript' || 'js' => 'app.js',
+      _ => null,
+    };
+    if (path == null) return null;
+
+    final content = _trimOuterNewlines(match.group(2)!);
+    if (content.trim().isEmpty) return null;
+    return (path: path, content: content);
+  }
+
   /// Applies a `<nimo_edit>` block formatted with `<<<<<<< SEARCH`, `=======`, `>>>>>>> REPLACE`.
   /// Returns `null` if the search block does not match uniquely (triggering retry/rewrite).
   static String? applyUniqueSearchReplace({
@@ -123,7 +147,10 @@ class SentinelStreamParser {
     final sIdx = editBlock.indexOf(searchMarker);
     final dIdx = editBlock.indexOf(dividerMarker);
     final rIdx = editBlock.indexOf(replaceMarker);
-    if (sIdx == -1 || dIdx == -1 || rIdx == -1 || !(sIdx < dIdx && dIdx < rIdx)) {
+    if (sIdx == -1 ||
+        dIdx == -1 ||
+        rIdx == -1 ||
+        !(sIdx < dIdx && dIdx < rIdx)) {
       return null;
     }
 

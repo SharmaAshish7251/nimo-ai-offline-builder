@@ -24,7 +24,12 @@ class PromptBuilder {
 Write concise explanations outside code tags.
 $editRule
 $platformRule
-Never wrap sentinel XML tags in markdown triple-backtick fences.
+    For each new file, use this exact sentinel format. For small changes, use the <nimo_edit> format specified above. Do not output source code as plain text or in markdown code fences:
+    <nimo_file path="index.html">
+    <!doctype html>
+    ...
+    </nimo_file>
+    Never wrap sentinel XML tags in markdown triple-backtick fences.
 ''';
   }
 
@@ -71,16 +76,15 @@ Never wrap sentinel XML tags in markdown triple-backtick fences.
     required String userInstruction,
     String? accentHex,
     bool matchTheme = false,
-  }) =>
-      buildTurnPrompt(
-        tier: tier,
-        project: project,
-        projectFiles: projectFiles,
-        activeFilePath: activeFilePath,
-        userInstruction: userInstruction,
-        accentHex: accentHex,
-        matchTheme: matchTheme,
-      );
+  }) => buildTurnPrompt(
+    tier: tier,
+    project: project,
+    projectFiles: projectFiles,
+    activeFilePath: activeFilePath,
+    userInstruction: userInstruction,
+    accentHex: accentHex,
+    matchTheme: matchTheme,
+  );
 
   /// Dynamic per-turn suffix appended after the immutable prefix.
   static String buildTurnPrompt({
@@ -139,7 +143,8 @@ Never wrap sentinel XML tags in markdown triple-backtick fences.
     final hints = <String>[
       if (!trimmed.toLowerCase().contains('responsive'))
         'Ensure clean mobile-first responsive layout with <meta name="viewport" content="width=device-width, initial-scale=1.0">.',
-      if (accentHex != null) 'Use primary accent color $accentHex (--nimo-accent).',
+      if (accentHex != null)
+        'Use primary accent color $accentHex (--nimo-accent).',
     ];
     if (hints.isEmpty) return trimmed;
     return '$trimmed\n[${hints.join(' ')}]';

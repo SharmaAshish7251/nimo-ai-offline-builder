@@ -1232,6 +1232,31 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       }
 
       if (project != null && msgId != null) {
+        final assistantMessage = state.messages
+            .where((message) => message.id == msgId)
+            .firstOrNull;
+        if (assistantMessage != null &&
+            assistantMessage.writtenFiles.isEmpty &&
+            project.type == ProjectType.web) {
+          final recovered = SentinelStreamParser.recoverSingleWebCodeFence(
+            assistantMessage.content,
+          );
+          if (recovered != null) {
+            final updatedMessages = state.messages.map((message) {
+              if (message.id != msgId) return message;
+              return message.copyWith(
+                content: 'Created `${recovered.path}`.',
+                writtenFiles: [recovered.path],
+              );
+            }).toList();
+            state = state.copyWith(
+              messages: updatedMessages,
+              files: {...state.files, recovered.path: recovered.content},
+              activeFilePath: recovered.path,
+            );
+          }
+        }
+
         for (final entry in state.files.entries) {
           await ProjectWorkspace.instance.writeSafeProjectFile(
             projectId: project.id,
