@@ -61,8 +61,8 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
 
         switch (action) {
           case DefaultModelPromptAction.pullRecommended:
-            final prompted =
-                await NotificationsService.instance.hasPromptedPermission();
+            final prompted = await NotificationsService.instance
+                .hasPromptedPermission();
             if (!prompted && mounted) {
               final allow = await showPrePermissionPopup(
                 context: context,
@@ -100,11 +100,14 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     final toast = ref.watch(toastProvider);
     final logEntries = ref.watch(logsProvider).value ?? const [];
 
-    final activeModel = models.where((m) => m.isActive && m.isDownloaded).firstOrNull;
+    final activeModel = models
+        .where((m) => m.isActive && m.isDownloaded)
+        .firstOrNull;
     final downloading = models.where((m) => m.isDownloading).firstOrNull;
     final unreadInbox = inbox.where((i) => !i.isRead).length;
-    final errorLogsCount =
-        logEntries.where((e) => e.level.name == 'error').length;
+    final errorLogsCount = logEntries
+        .where((e) => e.level.name == 'error')
+        .length;
     final scheme = Theme.of(context).colorScheme;
 
     return NimoToastOverlay(
@@ -128,10 +131,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
           titleSpacing: 4,
           title: Text(
             strings.appName,
-            style: const TextStyle(
-              fontWeight: FontWeight.w800,
-              fontSize: 18,
-            ),
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
           ),
           actions: [
             Padding(
@@ -193,11 +193,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
         ),
         body: IndexedStack(
           index: ws.activeTab,
-          children: const [
-            ChatTab(),
-            CodeTab(),
-            PreviewTab(),
-          ],
+          children: const [ChatTab(), CodeTab(), PreviewTab()],
         ),
       ),
     );
@@ -379,127 +375,161 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
     required String initialValue,
     required String confirmLabel,
     bool allowEmptyReset = false,
-  }) {
+  }) async {
     final ctrl = TextEditingController(text: initialValue);
     final scheme = Theme.of(context).colorScheme;
-    return showDialog<String>(
-      context: context,
-      builder: (dCtx) => Dialog(
-        backgroundColor: scheme.surfaceContainerHigh,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
-          side: BorderSide(
-            color: scheme.outlineVariant.withValues(alpha: 0.45),
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (dCtx) => Dialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 24,
           ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+          backgroundColor: scheme.surfaceContainerHigh,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Center(
-                      child: FaIcon(
-                        icon,
-                        size: 17,
-                        color: scheme.onPrimaryContainer,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(15),
+                        ),
+                        child: Center(
+                          child: FaIcon(
+                            icon,
+                            size: 18,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'LOCAL PROFILE',
+                              style: Theme.of(dCtx).textTheme.labelSmall
+                                  ?.copyWith(
+                                    color: scheme.primary,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.8,
+                                  ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              title,
+                              style: Theme.of(dCtx).textTheme.headlineSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              subtitle,
+                              style: Theme.of(dCtx).textTheme.bodyMedium
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => Navigator.of(dCtx).pop(),
+                        icon: const FaIcon(FontAwesomeIcons.xmark, size: 16),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 22),
+                  TextField(
+                    controller: ctrl,
+                    autofocus: true,
+                    maxLength: 28,
+                    textCapitalization: TextCapitalization.words,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (value) => Navigator.of(dCtx).pop(value),
+                    decoration: InputDecoration(
+                      labelText: 'Display name',
+                      hintText: hintText,
+                      helperText: 'Shown in your workspace drawer',
+                      filled: true,
+                      fillColor: scheme.surface.withValues(alpha: 0.7),
+                      prefixIcon: const Padding(
+                        padding: EdgeInsets.all(14),
+                        child: FaIcon(FontAwesomeIcons.user, size: 15),
+                      ),
+                      suffixIcon: IconButton(
+                        tooltip: 'Clear name',
+                        icon: const FaIcon(FontAwesomeIcons.xmark, size: 13),
+                        onPressed: ctrl.clear,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          title,
-                          style: Theme.of(dCtx)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w800),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          subtitle,
-                          style: Theme.of(dCtx)
-                              .textTheme
-                              .bodySmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              TextField(
-                controller: ctrl,
-                autofocus: true,
-                maxLength: 28,
-                textCapitalization: TextCapitalization.words,
-                decoration: InputDecoration(
-                  hintText: hintText,
-                  filled: true,
-                  fillColor: scheme.surface.withValues(alpha: 0.7),
-                  prefixIcon: const Padding(
-                    padding: EdgeInsets.all(13),
-                    child: FaIcon(FontAwesomeIcons.pen, size: 13),
-                  ),
-                  suffixIcon: IconButton(
-                    tooltip: 'Clear',
-                    icon: const FaIcon(FontAwesomeIcons.xmark, size: 13),
-                    onPressed: ctrl.clear,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                onSubmitted: (v) => Navigator.of(dCtx).pop(v),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
                   if (allowEmptyReset)
-                    TextButton(
-                      onPressed: () => Navigator.of(dCtx).pop(''),
-                      child: const Text('Use Guest'),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => Navigator.of(dCtx).pop(''),
+                        icon: const FaIcon(
+                          FontAwesomeIcons.userMinus,
+                          size: 13,
+                        ),
+                        label: const Text('Use guest profile'),
+                      ),
                     ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => Navigator.of(dCtx).pop(),
-                    child: const Text('Cancel'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () => Navigator.of(dCtx).pop(ctrl.text),
-                    child: Text(confirmLabel),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.of(dCtx).pop(),
+                        child: const Text('Cancel'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: () => Navigator.of(dCtx).pop(ctrl.text),
+                        child: Text(confirmLabel),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      ctrl.dispose();
+    }
   }
 
   Future<void> _editUserName() async {
     final nextName = await _showStyledInputDialog(
       icon: FontAwesomeIcons.userPen,
-      title: 'Personalize Profile',
-      subtitle: 'Shown in your offline workspace drawer',
+      title: 'Your name',
+      subtitle: 'Personalize your offline workspace.',
       hintText: 'Enter your name',
       initialValue: _userName,
-      confirmLabel: 'Save Name',
+      confirmLabel: 'Save',
       allowEmptyReset: true,
     );
     if (nextName == null) return;
@@ -549,9 +579,7 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                         ),
                         Text(
                           '100% Local • On-device AI',
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelSmall
+                          style: Theme.of(context).textTheme.labelSmall
                               ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                       ],
@@ -584,9 +612,7 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                           padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
                           child: Text(
                             strings.recentProjects.toUpperCase(),
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
+                            style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                   letterSpacing: 0.8,
@@ -598,122 +624,136 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                             padding: EdgeInsets.zero,
                             itemCount: projects.length,
                             itemBuilder: (ctx, i) {
-                    final p = projects[i];
-                    final selected = p.id == activeProjectId;
-                    return ListTile(
-                      dense: true,
-                      selected: selected,
-                      leading: FaIcon(
-                        p.isPinned
-                            ? FontAwesomeIcons.thumbtack
-                            : p.type == ProjectType.androidNative
-                            ? FontAwesomeIcons.android
-                            : FontAwesomeIcons.globe,
-                        size: 14,
-                        color: p.isPinned ? scheme.primary : null,
-                      ),
-                      title: Text(p.name, overflow: TextOverflow.ellipsis),
-                      trailing: PopupMenuButton<String>(
-                        tooltip: 'Project options',
-                        icon: const FaIcon(
-                          FontAwesomeIcons.ellipsisVertical,
-                          size: 13,
+                              final p = projects[i];
+                              final selected = p.id == activeProjectId;
+                              return ListTile(
+                                dense: true,
+                                selected: selected,
+                                leading: FaIcon(
+                                  p.isPinned
+                                      ? FontAwesomeIcons.thumbtack
+                                      : p.type == ProjectType.androidNative
+                                      ? FontAwesomeIcons.android
+                                      : FontAwesomeIcons.globe,
+                                  size: 14,
+                                  color: p.isPinned ? scheme.primary : null,
+                                ),
+                                title: Text(
+                                  p.name,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing: PopupMenuButton<String>(
+                                  tooltip: 'Project options',
+                                  icon: const FaIcon(
+                                    FontAwesomeIcons.ellipsisVertical,
+                                    size: 13,
+                                  ),
+                                  onSelected: (action) async {
+                                    if (action == 'pin') {
+                                      await ref
+                                          .read(workspaceProvider.notifier)
+                                          .togglePinProject(p);
+                                    } else if (action == 'rename') {
+                                      final nextName = await _showStyledInputDialog(
+                                        icon: FontAwesomeIcons.penToSquare,
+                                        title: 'Rename Project',
+                                        subtitle:
+                                            'Update how this project appears in your sidebar',
+                                        hintText: 'Project name',
+                                        initialValue: p.name,
+                                        confirmLabel: 'Rename',
+                                      );
+                                      if (nextName != null &&
+                                          nextName.trim().isNotEmpty) {
+                                        await ref
+                                            .read(workspaceProvider.notifier)
+                                            .renameProject(p, nextName);
+                                      }
+                                    } else if (action == 'delete') {
+                                      final ok = await showConfirmPopup(
+                                        context: context,
+                                        title: 'Delete "${p.name}"?',
+                                        message:
+                                            'This removes the local project and its chat.',
+                                        confirmLabel: 'Delete',
+                                        destructive: true,
+                                      );
+                                      if (ok) {
+                                        await ref
+                                            .read(workspaceProvider.notifier)
+                                            .deleteProject(p);
+                                      }
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                    PopupMenuItem(
+                                      value: 'pin',
+                                      child: Row(
+                                        children: [
+                                          FaIcon(
+                                            FontAwesomeIcons.thumbtack,
+                                            size: 13,
+                                            color: scheme.primary,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Text(
+                                            p.isPinned ? 'Unpin' : 'Pin to top',
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const PopupMenuItem(
+                                      value: 'rename',
+                                      child: Row(
+                                        children: [
+                                          FaIcon(
+                                            FontAwesomeIcons.pen,
+                                            size: 13,
+                                          ),
+                                          SizedBox(width: 10),
+                                          Text('Rename'),
+                                        ],
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: Row(
+                                        children: [
+                                          FaIcon(
+                                            FontAwesomeIcons.trash,
+                                            size: 13,
+                                            color: scheme.error,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Text(
+                                            'Delete',
+                                            style: TextStyle(
+                                              color: scheme.error,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  ref
+                                      .read(workspaceProvider.notifier)
+                                      .openProject(p);
+                                },
+                              );
+                            },
+                          ),
                         ),
-                        onSelected: (action) async {
-                          if (action == 'pin') {
-                            await ref
-                                .read(workspaceProvider.notifier)
-                                .togglePinProject(p);
-                          } else if (action == 'rename') {
-                            final nextName = await _showStyledInputDialog(
-                              icon: FontAwesomeIcons.penToSquare,
-                              title: 'Rename Project',
-                              subtitle: 'Update how this project appears in your sidebar',
-                              hintText: 'Project name',
-                              initialValue: p.name,
-                              confirmLabel: 'Rename',
-                            );
-                            if (nextName != null && nextName.trim().isNotEmpty) {
-                              await ref
-                                  .read(workspaceProvider.notifier)
-                                  .renameProject(p, nextName);
-                            }
-                          } else if (action == 'delete') {
-                            final ok = await showConfirmPopup(
-                              context: context,
-                              title: 'Delete "${p.name}"?',
-                              message:
-                                  'This removes the local project and its chat.',
-                              confirmLabel: 'Delete',
-                              destructive: true,
-                            );
-                            if (ok) {
-                              await ref
-                                  .read(workspaceProvider.notifier)
-                                  .deleteProject(p);
-                            }
-                          }
-                        },
-                        itemBuilder: (_) => [
-                          PopupMenuItem(
-                            value: 'pin',
-                            child: Row(
-                              children: [
-                                FaIcon(
-                                  FontAwesomeIcons.thumbtack,
-                                  size: 13,
-                                  color: scheme.primary,
-                                ),
-                                const SizedBox(width: 10),
-                                Text(p.isPinned ? 'Unpin' : 'Pin to top'),
-                              ],
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'rename',
-                            child: Row(
-                              children: [
-                                FaIcon(FontAwesomeIcons.pen, size: 13),
-                                SizedBox(width: 10),
-                                Text('Rename'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Row(
-                              children: [
-                                FaIcon(
-                                  FontAwesomeIcons.trash,
-                                  size: 13,
-                                  color: scheme.error,
-                                ),
-                                const SizedBox(width: 10),
-                                Text(
-                                  'Delete',
-                                  style: TextStyle(color: scheme.error),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      onTap: () {
-                        Navigator.of(context).pop();
-                        ref.read(workspaceProvider.notifier).openProject(p);
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
+                      ],
+                    ),
+            ),
             const Divider(height: 1),
             Theme(
-              data: Theme.of(context).copyWith(
-                dividerColor: Colors.transparent,
-              ),
+              data: Theme.of(
+                context,
+              ).copyWith(dividerColor: Colors.transparent),
               child: ExpansionTile(
                 key: ValueKey('settings_tile_$_loadedPref'),
                 initiallyExpanded: _settingsExpanded,
@@ -724,9 +764,7 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 trailing: (unreadInboxCount + errorLogsCount) > 0
-                    ? Badge.count(
-                        count: unreadInboxCount + errorLogsCount,
-                      )
+                    ? Badge.count(count: unreadInboxCount + errorLogsCount)
                     : null,
                 childrenPadding: const EdgeInsets.only(left: 12),
                 children: [
@@ -738,7 +776,10 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                         children: [
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.microchip, size: 15),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.microchip,
+                              size: 15,
+                            ),
                             title: Text(strings.modelManager),
                             onTap: () {
                               Navigator.of(context).pop();
@@ -747,7 +788,10 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                           ),
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.bell, size: 15),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.bell,
+                              size: 15,
+                            ),
                             title: Text(strings.whatsNew),
                             trailing: unreadInboxCount > 0
                                 ? Badge.count(count: unreadInboxCount)
@@ -759,8 +803,13 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                           ),
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.plug, size: 15),
-                            title: Text('${strings.integrations} (GitHub / Vercel)'),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.plug,
+                              size: 15,
+                            ),
+                            title: Text(
+                              '${strings.integrations} (GitHub / Vercel)',
+                            ),
                             onTap: () {
                               Navigator.of(context).pop();
                               showIntegrationsSheet(context, ref);
@@ -768,7 +817,10 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                           ),
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.clockRotateLeft, size: 15),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.clockRotateLeft,
+                              size: 15,
+                            ),
                             title: Text(strings.buildHistory),
                             onTap: () {
                               Navigator.of(context).pop();
@@ -777,7 +829,10 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                           ),
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.terminal, size: 15),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.terminal,
+                              size: 15,
+                            ),
                             title: Text(strings.systemLogs),
                             trailing: errorLogsCount > 0
                                 ? Badge.count(count: errorLogsCount)
@@ -793,7 +848,10 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                           ),
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.broom, size: 15),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.broom,
+                              size: 15,
+                            ),
                             title: Text(strings.storageCleaner),
                             onTap: () {
                               Navigator.of(context).pop();
@@ -802,7 +860,10 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                           ),
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.palette, size: 15),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.palette,
+                              size: 15,
+                            ),
                             title: Text(strings.appearance),
                             onTap: () {
                               Navigator.of(context).pop();
@@ -811,8 +872,9 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                                 current: theme,
                                 onModeChanged: (m) =>
                                     ref.read(themeProvider.notifier).setMode(m),
-                                onPaletteChanged: (p) =>
-                                    ref.read(themeProvider.notifier).setPalette(p),
+                                onPaletteChanged: (p) => ref
+                                    .read(themeProvider.notifier)
+                                    .setPalette(p),
                                 onDynamicColorChanged: (d) => ref
                                     .read(themeProvider.notifier)
                                     .setDynamicColor(d),
@@ -821,13 +883,20 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                           ),
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.language, size: 15),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.language,
+                              size: 15,
+                            ),
                             title: Text(strings.languageLabel),
-                            onTap: () => ref.read(languageProvider.notifier).toggle(),
+                            onTap: () =>
+                                ref.read(languageProvider.notifier).toggle(),
                           ),
                           ListTile(
                             dense: true,
-                            leading: const FaIcon(FontAwesomeIcons.circleQuestion, size: 15),
+                            leading: const FaIcon(
+                              FontAwesomeIcons.circleQuestion,
+                              size: 15,
+                            ),
                             title: Text(strings.help),
                             onTap: () {
                               Navigator.of(context).pop();

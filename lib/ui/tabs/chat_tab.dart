@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import '../../core/ai/prompt_builder.dart';
+import '../../core/services/native_bridge.dart';
 import '../../data/catalog/model_catalog.dart';
 import '../../data/models/entities.dart';
 import '../../state/app_providers.dart';
@@ -26,6 +29,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   final ScrollController _scrollController = ScrollController();
   final SpeechToText _speech = SpeechToText();
   bool _isListening = false;
+  static const _backgroundGuidanceSeenKey = 'nimo_background_guidance_seen';
 
   @override
   void dispose() {
@@ -53,10 +57,12 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     );
 
     if (!available) {
-      ref.read(toastProvider.notifier).show(
-        'Voice input is not available on this device.',
-        kind: NimoToastKind.warning,
-      );
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            'Voice input is not available on this device.',
+            kind: NimoToastKind.warning,
+          );
       return;
     }
 
@@ -74,12 +80,56 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     );
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     final text = _inputController.text.trim();
     if (text.isEmpty) return;
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final prefs = await SharedPreferences.getInstance();
+      if (!(prefs.getBool(_backgroundGuidanceSeenKey) ?? false)) {
+        final choice = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Keep generation running in the background?'),
+            content: const Text(
+              'Android or your phone’s battery manager may stop long tasks '
+              'when Nimo AI is in the background. You can open app settings '
+              'and allow unrestricted battery use. You can also continue '
+              'without changing settings.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Continue anyway'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('Open app settings'),
+              ),
+            ],
+          ),
+        );
+        await prefs.setBool(_backgroundGuidanceSeenKey, true);
+        if (!mounted) return;
+        if (choice == true) {
+          final opened = await NativeBridge.instance
+              .openAppBackgroundSettings();
+          if (!opened && mounted) {
+            ref
+                .read(toastProvider.notifier)
+                .show(
+                  'Could not open system app settings.',
+                  kind: NimoToastKind.warning,
+                );
+          }
+        }
+      }
+    }
+
+    if (!mounted) return;
     HapticFeedback.lightImpact();
     _inputController.clear();
-    ref.read(workspaceProvider.notifier).sendPrompt(text);
+    await ref.read(workspaceProvider.notifier).sendPrompt(text);
     _scrollToBottom();
   }
 
@@ -105,188 +155,195 @@ class _ChatTabState extends ConsumerState<ChatTab> {
       color: scheme.surfaceContainerLowest,
       child: Column(
         children: [
-        Expanded(
-          child: ws.messages.isEmpty
-              ? _EmptyWorkspaceState(
-                  mode: ws.assistantMode,
-                  headline: strings.emptyHeadline,
-                  subhead: strings.emptySubhead,
-                  onStarterTap: (s) {
-                    HapticFeedback.selectionClick();
-                    ref.read(workspaceProvider.notifier).launchStarterApp(s);
-                  },
-                  onQuickPrompt: (prompt, mode) {
-                    HapticFeedback.lightImpact();
-                    ref
-                        .read(workspaceProvider.notifier)
-                        .sendPrompt(prompt, overrideMode: mode);
-                    _scrollToBottom();
-                  },
-                )
-              : ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                  itemCount: ws.messages.length,
-                  itemBuilder: (ctx, index) {
-                    final msg = ws.messages[index];
-                    final isLast = index == ws.messages.length - 1;
-                    return _MessageBubble(
-                      message: msg,
-                      isStreamingLast: isLast && ws.isGenerating,
-                      isBuilderTurn: ws.isBuilderTurn,
-                      isGeneratingAny: ws.isGenerating,
-                      activeFile: ws.activeStreamingFile,
-                      activeLines: ws.activeStreamingLines,
-                      completedFiles: ws.completedStreamingFiles,
-                      onOpenPreview: () =>
-                          ref.read(workspaceProvider.notifier).selectTab(2),
-                      onOpenCode: () =>
-                          ref.read(workspaceProvider.notifier).selectTab(1),
-                      onFollowUpTap: (chip) {
-                        HapticFeedback.lightImpact();
-                        ref
-                            .read(workspaceProvider.notifier)
-                            .sendPrompt(chip, overrideMode: AssistantMode.builder);
-                      },
-                      onCopy: () async {
-                        await Clipboard.setData(ClipboardData(text: msg.content));
-                        if (!mounted) return;
-                        ref.read(toastProvider.notifier).show(
-                          'Response copied',
-                          kind: NimoToastKind.success,
-                        );
-                      },
-                      onRegenerate: () {
-                        HapticFeedback.selectionClick();
-                        ref
-                            .read(workspaceProvider.notifier)
-                            .regenerateFor(msg.id);
-                      },
-                    );
-                  },
-                ),
-        ),
-        SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: scheme.outlineVariant.withValues(alpha: 0.45),
-                ),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      _ModePillToggle(
-                        mode: ws.assistantMode,
-                        chatLabel: strings.chatModeLabel,
-                        builderLabel: strings.builderModeLabel,
-                        disabled: ws.isGenerating,
-                        onChanged: (next) {
+          Expanded(
+            child: ws.messages.isEmpty
+                ? _EmptyWorkspaceState(
+                    mode: ws.assistantMode,
+                    headline: strings.emptyHeadline,
+                    subhead: strings.emptySubhead,
+                    onStarterTap: (s) {
+                      HapticFeedback.selectionClick();
+                      ref.read(workspaceProvider.notifier).launchStarterApp(s);
+                    },
+                    onQuickPrompt: (prompt, mode) {
+                      HapticFeedback.lightImpact();
+                      ref
+                          .read(workspaceProvider.notifier)
+                          .sendPrompt(prompt, overrideMode: mode);
+                      _scrollToBottom();
+                    },
+                  )
+                : ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    itemCount: ws.messages.length,
+                    itemBuilder: (ctx, index) {
+                      final msg = ws.messages[index];
+                      final isLast = index == ws.messages.length - 1;
+                      return _MessageBubble(
+                        message: msg,
+                        isStreamingLast: isLast && ws.isGenerating,
+                        isBuilderTurn: ws.isBuilderTurn,
+                        isGeneratingAny: ws.isGenerating,
+                        activeFile: ws.activeStreamingFile,
+                        activeLines: ws.activeStreamingLines,
+                        completedFiles: ws.completedStreamingFiles,
+                        onOpenPreview: () =>
+                            ref.read(workspaceProvider.notifier).selectTab(2),
+                        onOpenCode: () =>
+                            ref.read(workspaceProvider.notifier).selectTab(1),
+                        onFollowUpTap: (chip) {
+                          HapticFeedback.lightImpact();
+                          ref
+                              .read(workspaceProvider.notifier)
+                              .sendPrompt(
+                                chip,
+                                overrideMode: AssistantMode.builder,
+                              );
+                        },
+                        onCopy: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: msg.content),
+                          );
+                          if (!mounted) return;
+                          ref
+                              .read(toastProvider.notifier)
+                              .show(
+                                'Response copied',
+                                kind: NimoToastKind.success,
+                              );
+                        },
+                        onRegenerate: () {
                           HapticFeedback.selectionClick();
                           ref
                               .read(workspaceProvider.notifier)
-                              .setAssistantMode(next);
+                              .regenerateFor(msg.id);
                         },
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          ws.assistantMode == AssistantMode.chat
-                              ? 'Quick local answers'
-                              : 'Creates offline app files',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
-                  const SizedBox(height: 6),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        onPressed: ws.isGenerating ? null : _toggleMic,
-                        tooltip: 'Voice input',
-                        icon: FaIcon(
-                          _isListening
-                              ? FontAwesomeIcons.microphoneLines
-                              : FontAwesomeIcons.microphone,
-                          size: 16,
-                          color: _isListening
-                              ? scheme.error
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                      Expanded(
-                        child: TextField(
-                          controller: _inputController,
-                          minLines: 1,
-                          maxLines: 4,
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) {
-                            if (!ws.isGenerating) _submit();
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        _ModePillToggle(
+                          mode: ws.assistantMode,
+                          chatLabel: strings.chatModeLabel,
+                          builderLabel: strings.builderModeLabel,
+                          disabled: ws.isGenerating,
+                          onChanged: (next) {
+                            HapticFeedback.selectionClick();
+                            ref
+                                .read(workspaceProvider.notifier)
+                                .setAssistantMode(next);
                           },
-                          decoration: InputDecoration(
-                            hintText: ws.assistantMode == AssistantMode.builder
-                                ? strings.inputHint
-                                : strings.chatInputHint,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            filled: false,
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 8,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            ws.assistantMode == AssistantMode.chat
+                                ? 'Quick local answers'
+                                : 'Creates offline app files',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: ws.isGenerating ? null : _toggleMic,
+                          tooltip: 'Voice input',
+                          icon: FaIcon(
+                            _isListening
+                                ? FontAwesomeIcons.microphoneLines
+                                : FontAwesomeIcons.microphone,
+                            size: 16,
+                            color: _isListening
+                                ? scheme.error
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        Expanded(
+                          child: TextField(
+                            controller: _inputController,
+                            minLines: 1,
+                            maxLines: 4,
+                            textInputAction: TextInputAction.send,
+                            onSubmitted: (_) {
+                              if (!ws.isGenerating) _submit();
+                            },
+                            decoration: InputDecoration(
+                              hintText:
+                                  ws.assistantMode == AssistantMode.builder
+                                  ? strings.inputHint
+                                  : strings.chatInputHint,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 8,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      if (ws.isGenerating)
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: scheme.error,
-                            foregroundColor: scheme.onError,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
+                        const SizedBox(width: 4),
+                        if (ws.isGenerating)
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: scheme.error,
+                              foregroundColor: scheme.onError,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                            ),
+                            onPressed: () => ref
+                                .read(workspaceProvider.notifier)
+                                .stopGeneration(),
+                            icon: const FaIcon(FontAwesomeIcons.stop, size: 12),
+                            label: Text(strings.stop),
+                          )
+                        else
+                          IconButton.filled(
+                            onPressed: _submit,
+                            tooltip: strings.send,
+                            icon: const FaIcon(
+                              FontAwesomeIcons.paperPlane,
+                              size: 14,
                             ),
                           ),
-                          onPressed: () => ref
-                              .read(workspaceProvider.notifier)
-                              .stopGeneration(),
-                          icon: const FaIcon(FontAwesomeIcons.stop, size: 12),
-                          label: Text(strings.stop),
-                        )
-                      else
-                        IconButton.filled(
-                          onPressed: _submit,
-                          tooltip: strings.send,
-                          icon: const FaIcon(
-                            FontAwesomeIcons.paperPlane,
-                            size: 14,
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
         ],
       ),
     );
@@ -454,13 +511,15 @@ class _EmptyWorkspaceState extends StatelessWidget {
             _QuickPromptCard(
               icon: FontAwesomeIcons.handSparkles,
               title: 'Say hi & check active model',
-              prompt: 'Hi! Confirm you are running offline and tell me what you can help with.',
+              prompt:
+                  'Hi! Confirm you are running offline and tell me what you can help with.',
               onTap: (p) => onQuickPrompt(p, AssistantMode.chat),
             ),
             _QuickPromptCard(
               icon: FontAwesomeIcons.lightbulb,
               title: 'Brainstorm 3 tiny app ideas',
-              prompt: 'Give me 3 simple offline mobile app ideas I can build today.',
+              prompt:
+                  'Give me 3 simple offline mobile app ideas I can build today.',
               onTap: (p) => onQuickPrompt(p, AssistantMode.chat),
             ),
             _QuickPromptCard(
@@ -611,11 +670,7 @@ class _QuickPromptCard extends StatelessWidget {
           leading: CircleAvatar(
             radius: 16,
             backgroundColor: scheme.primaryContainer,
-            child: FaIcon(
-              icon,
-              size: 13,
-              color: scheme.onPrimaryContainer,
-            ),
+            child: FaIcon(icon, size: 13, color: scheme.onPrimaryContainer),
           ),
           title: Text(
             title,
@@ -720,128 +775,126 @@ class _MessageBubble extends StatelessWidget {
               if (message.content.isNotEmpty)
                 SelectableText(
                   isStreamingLast ? '${message.content} ▌' : message.content,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    height: 1.45,
-                  ),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(height: 1.45),
                 )
               else if (isStreamingLast && activeFile == null)
                 _ThinkingPhraseTicker(isBuilderTurn: isBuilderTurn),
-          if (showMilestone)
-            LiveMilestoneCard(
-              steps: steps,
-              isComplete:
-                  !isStreamingLast && message.status == MessageStatus.complete,
-              onOpenPreview: onOpenPreview,
-              onOpenCode: message.writtenFiles.isNotEmpty ? onOpenCode : null,
-            ),
-          if (!isStreamingLast &&
-              (message.responseTimeMs != null ||
-                  message.content.isNotEmpty)) ...[
-            const SizedBox(height: 6),
-            Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 12,
-              children: [
-                if (message.responseTimeMs != null)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      FaIcon(
-                        FontAwesomeIcons.stopwatch,
-                        size: 11,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        _formatResponseTime(
-                          message.responseTimeMs!,
-                          message.firstTokenMs,
-                        ),
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                if (message.content.isNotEmpty)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: onCopy,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      child: Row(
+              if (showMilestone)
+                LiveMilestoneCard(
+                  steps: steps,
+                  isComplete:
+                      !isStreamingLast &&
+                      message.status == MessageStatus.complete,
+                  onOpenPreview: onOpenPreview,
+                  onOpenCode: message.writtenFiles.isNotEmpty
+                      ? onOpenCode
+                      : null,
+                ),
+              if (!isStreamingLast &&
+                  (message.responseTimeMs != null ||
+                      message.content.isNotEmpty)) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  children: [
+                    if (message.responseTimeMs != null)
+                      Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           FaIcon(
-                            FontAwesomeIcons.copy,
+                            FontAwesomeIcons.stopwatch,
                             size: 11,
                             color: scheme.onSurfaceVariant,
                           ),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 5),
                           Text(
-                            'Copy',
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
+                            _formatResponseTime(
+                              message.responseTimeMs!,
+                              message.firstTokenMs,
+                            ),
+                            style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(color: scheme.onSurfaceVariant),
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                if (!isGeneratingAny)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: onRegenerate,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          FaIcon(
-                            FontAwesomeIcons.rotateRight,
-                            size: 11,
-                            color: scheme.onSurfaceVariant,
+                    if (message.content.isNotEmpty)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: onCopy,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Retry',
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              FaIcon(
+                                FontAwesomeIcons.copy,
+                                size: 11,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Copy',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ),
+                    if (!isGeneratingAny)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: onRegenerate,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              FaIcon(
+                                FontAwesomeIcons.rotateRight,
+                                size: 11,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Retry',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ],
-            ),
-          ],
-          if (!isStreamingLast && message.followUpChips.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: message.followUpChips.map((chip) {
-                return ActionChip(
-                  avatar: FaIcon(
-                    FontAwesomeIcons.wandMagicSparkles,
-                    size: 11,
-                    color: scheme.primary,
-                  ),
-                  label: Text(chip),
-                  onPressed: () => onFollowUpTap(chip),
-                );
-              }).toList(),
-            ),
-          ],
+              if (!isStreamingLast && message.followUpChips.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: message.followUpChips.map((chip) {
+                    return ActionChip(
+                      avatar: FaIcon(
+                        FontAwesomeIcons.wandMagicSparkles,
+                        size: 11,
+                        color: scheme.primary,
+                      ),
+                      label: Text(chip),
+                      onPressed: () => onFollowUpTap(chip),
+                    );
+                  }).toList(),
+                ),
+              ],
             ],
           ),
         ),

@@ -86,6 +86,20 @@ class NativeBridge {
     } catch (_) {}
   }
 
+  Future<bool> openAppBackgroundSettings() async {
+    try {
+      return await _method.invokeMethod<bool>('openAppBackgroundSettings') ??
+          false;
+    } on PlatformException catch (e) {
+      AppLogger.instance.warn(
+        LogCategory.native,
+        'NativeBridge',
+        'Could not open app background settings: ${e.message ?? e.code}',
+      );
+      return false;
+    }
+  }
+
   Future<DeviceProfile> runSilentBenchmark() async {
     try {
       final res = await _method.invokeMapMethod<String, dynamic>(
@@ -120,7 +134,7 @@ class NativeBridge {
   }
 
   Future<({bool loaded, bool nativeReady, bool safeMode, String message})>
-      loadModel({
+  loadModel({
     required String modelPath,
     required int nCtx,
     required int nThreads,
@@ -142,7 +156,8 @@ class NativeBridge {
         level: loaded ? LogLevel.info : LogLevel.error,
         category: LogCategory.inference,
         source: 'NativeBridge',
-        message: 'loadModel(${File(modelPath).uri.pathSegments.lastOrNull ?? modelPath}) -> loaded=$loaded',
+        message:
+            'loadModel(${File(modelPath).uri.pathSegments.lastOrNull ?? modelPath}) -> loaded=$loaded',
         detail: message,
       );
       return (
@@ -239,7 +254,8 @@ class NativeBridge {
     return events;
   }
 
-  Future<({bool success, String outputPath, String log})> buildWebWrapperPackage({
+  Future<({bool success, String outputPath, String log})>
+  buildWebWrapperPackage({
     required String projectId,
     required String projectName,
     required String packageId,
@@ -252,21 +268,19 @@ class NativeBridge {
     String? keystorePassword,
   }) async {
     try {
-      final res = await _method.invokeMapMethod<String, dynamic>(
-        'buildWebWrapperPackage',
-        {
-          'projectId': projectId,
-          'projectName': projectName,
-          'packageId': packageId,
-          'wwwDirPath': wwwDirPath,
-          'format': format,
-          'outputPath': outputPath,
-          'iconGlyph': iconGlyph,
-          'accentHex': accentHex,
-          'keystorePath': keystorePath,
-          'keystorePassword': keystorePassword,
-        },
-      );
+      final res = await _method
+          .invokeMapMethod<String, dynamic>('buildWebWrapperPackage', {
+            'projectId': projectId,
+            'projectName': projectName,
+            'packageId': packageId,
+            'wwwDirPath': wwwDirPath,
+            'format': format,
+            'outputPath': outputPath,
+            'iconGlyph': iconGlyph,
+            'accentHex': accentHex,
+            'keystorePath': keystorePath,
+            'keystorePassword': keystorePassword,
+          });
       return (
         success: res?['success'] == true,
         outputPath: (res?['outputPath'] as String?) ?? outputPath,
