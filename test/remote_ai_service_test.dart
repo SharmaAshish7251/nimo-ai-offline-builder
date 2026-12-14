@@ -1,5 +1,7 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nimo_ai/core/ai/prompt_builder.dart';
+import 'package:nimo_ai/core/services/openrouter_oauth_service.dart';
 import 'package:nimo_ai/core/services/remote_ai_service.dart';
 import 'package:nimo_ai/data/models/entities.dart';
 
@@ -113,6 +115,151 @@ void main() {
       final parts = PromptBuilder.splitSystemAndUser('Hello world');
       expect(parts.system, isEmpty);
       expect(parts.user, 'Hello world');
+    });
+  });
+
+  group('RemoteAiService presets & key auto-detection', () {
+    test('contains all 17 unique presets with normalized URLs', () {
+      final ids = RemoteAiService.presets.map((p) => p.id).toSet();
+      expect(RemoteAiService.presets.length, 17);
+      expect(ids.length, 17);
+      expect(
+        ids,
+        containsAll([
+          'openrouter',
+          'gemini',
+          'github_models',
+          'hf_router',
+          'groq',
+          'cerebras',
+          'nvidia_nim',
+          'deepseek',
+          'openai',
+          'anthropic',
+          'mistral',
+          'xai',
+          'together',
+          'fireworks',
+          'perplexity',
+          'freellmapi',
+          'custom_url',
+        ]),
+      );
+      for (final preset in RemoteAiService.presets) {
+        expect(
+          RemoteAiService.normalizeBaseUrl(preset.baseUrl),
+          preset.baseUrl,
+        );
+      }
+    });
+
+    test('detectPresetFromApiKey identifies all unambiguous prefixes', () {
+      expect(
+        RemoteAiService.detectPresetFromApiKey('sk-or-v1-abc1234567')?.id,
+        'openrouter',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('sk-ant-api03-xyz')?.id,
+        'anthropic',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('AIzaSyD-sample-key')?.id,
+        'gemini',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('gsk_sampleGroqKey')?.id,
+        'groq',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('hf_sampleToken123')?.id,
+        'hf_router',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('github_pat_11ABC')?.id,
+        'github_models',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('ghp_sampleclassic')?.id,
+        'github_models',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('nvapi-sample123')?.id,
+        'nvidia_nim',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('xai-sampleGrok')?.id,
+        'xai',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('pplx-samplePerp')?.id,
+        'perplexity',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('csk-sampleCerebras')?.id,
+        'cerebras',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('freellmapi-unified-123')?.id,
+        'freellmapi',
+      );
+      expect(
+        RemoteAiService.detectPresetFromApiKey('sk-proj-openai123')?.id,
+        'openai',
+      );
+      expect(RemoteAiService.detectPresetFromApiKey('sk-ambiguous'), isNull);
+      expect(RemoteAiService.detectPresetFromApiKey('  '), isNull);
+    });
+  });
+
+  group('OpenRouterOAuthService PKCE', () {
+    test('generates PKCE verifier/challenge and builds authorize URI', () {
+      final verifier = OpenRouterOAuthService.generateCodeVerifier();
+      expect(verifier.length, greaterThanOrEqualTo(43));
+
+      final challenge = OpenRouterOAuthService.computeCodeChallenge('test-verifier-12345');
+      expect(challenge.contains('='), isFalse);
+      expect(challenge.contains('+'), isFalse);
+      expect(challenge.contains('/'), isFalse);
+
+      final uri = OpenRouterOAuthService.buildAuthorizeUri(
+        callbackUrl: 'http://127.0.0.1:45123/callback',
+        codeChallenge: challenge,
+      );
+      expect(uri.host, 'openrouter.ai');
+      expect(uri.path, '/auth');
+      expect(
+        uri.queryParameters['callback_url'],
+        'http://127.0.0.1:45123/callback',
+      );
+      expect(uri.queryParameters['code_challenge'], challenge);
+      expect(uri.queryParameters['code_challenge_method'], 'S256');
+    });
+
+    test('exchanges authorization code for API key cleanly', () async {
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            expect(options.path, 'https://openrouter.ai/api/v1/auth/keys');
+            expect(options.data['code'], 'auth_code_123');
+            expect(options.data['code_verifier'], 'verifier_xyz');
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {'key': 'sk-or-v1-minted-key'},
+              ),
+            );
+          },
+        ),
+      );
+
+      final oauth = OpenRouterOAuthService.forTest(dio);
+      final mintedKey = await oauth.exchangeCodeForKey(
+        code: 'auth_code_123',
+        codeVerifier: 'verifier_xyz',
+      );
+      expect(mintedKey, 'sk-or-v1-minted-key');
     });
   });
 }

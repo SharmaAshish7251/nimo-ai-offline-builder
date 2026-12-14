@@ -8,6 +8,7 @@ import '../../core/security/secure_vault.dart';
 import '../../core/services/hf_model_pull_service.dart';
 import '../../core/services/model_download_service.dart';
 import '../../core/services/notifications_service.dart';
+import '../../core/services/openrouter_oauth_service.dart';
 import '../../core/services/remote_ai_service.dart';
 import '../../data/models/entities.dart';
 import '../../state/app_providers.dart';
@@ -50,6 +51,11 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
   List<LocalModelInfo> _repoFiles = const [];
   String? _inspectedRepo;
   String? _testingProviderId;
+  CustomAiPresetCategory? _presetCategory;
+  bool _oauthRunning = false;
+  bool _testingAll = false;
+  Map<String, ({bool ok, String message, int latencyMs})> _liveTestResults =
+      const {};
 
   @override
   void initState() {
@@ -825,11 +831,94 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'API keys are encrypted in Android Keystore via SecureVault. Connect cloud APIs or local LAN Ollama/vLLM servers.',
+                'API keys are encrypted in Android Keystore via SecureVault. Connect cloud APIs, FreeLLMAPI, or Ollama.',
                 style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
               ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              scheme.primaryContainer.withValues(alpha: 0.55),
+              scheme.secondaryContainer.withValues(alpha: 0.45),
+            ],
+          ),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: scheme.primary.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                FaIcon(
+                  FontAwesomeIcons.bolt,
+                  size: 14,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    '1-Tap Sign-In with OpenRouter',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+                Chip(
+                  label: const Text('Gmail / Google'),
+                  visualDensity: VisualDensity.compact,
+                  labelStyle: const TextStyle(fontSize: 10.5),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Sign in once in browser to access ChatGPT, Claude, DeepSeek, and Gemini models under one auto-detected key.',
+              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                FilledButton.icon(
+                  onPressed: _oauthRunning ? null : _connectWithOpenRouterOAuth,
+                  icon: _oauthRunning
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const FaIcon(
+                          FontAwesomeIcons.arrowUpRightFromSquare,
+                          size: 11,
+                        ),
+                  label: Text(
+                    _oauthRunning
+                        ? 'Waiting for browser...'
+                        : 'Sign in with OpenRouter',
+                  ),
+                ),
+                if (_oauthRunning) ...[
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: () async {
+                      await OpenRouterOAuthService.instance.cancel();
+                      if (mounted) setState(() => _oauthRunning = false);
+                    },
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ],
             ),
           ],
         ),
@@ -907,31 +996,88 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
         ],
       ),
       const SizedBox(height: 8),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            ChoiceChip(
+              label: const Text('All'),
+              selected: _presetCategory == null,
+              onSelected: (_) => setState(() => _presetCategory = null),
+            ),
+            const SizedBox(width: 6),
+            ChoiceChip(
+              label: const Text('Free / Account'),
+              selected: _presetCategory == CustomAiPresetCategory.freeAndAccount,
+              onSelected: (_) => setState(
+                () => _presetCategory = CustomAiPresetCategory.freeAndAccount,
+              ),
+            ),
+            const SizedBox(width: 6),
+            ChoiceChip(
+              label: const Text('Cloud APIs'),
+              selected: _presetCategory == CustomAiPresetCategory.cloud,
+              onSelected: (_) =>
+                  setState(() => _presetCategory = CustomAiPresetCategory.cloud),
+            ),
+            const SizedBox(width: 6),
+            ChoiceChip(
+              label: const Text('Self-Hosted'),
+              selected: _presetCategory == CustomAiPresetCategory.selfHosted,
+              onSelected: (_) => setState(
+                () => _presetCategory = CustomAiPresetCategory.selfHosted,
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 8),
       Wrap(
         spacing: 8,
         runSpacing: 8,
-        children: RemoteAiService.presets.map((preset) {
-          return ActionChip(
-            avatar: FaIcon(
-              preset.id == 'custom_url'
-                  ? FontAwesomeIcons.server
-                  : FontAwesomeIcons.bolt,
-              size: 11,
-              color: scheme.primary,
-            ),
-            label: Text(preset.label),
-            onPressed: () => _openCustomProviderEditor(preset: preset),
-          );
-        }).toList(),
+        children: RemoteAiService.presets
+            .where((p) => _presetCategory == null || p.category == _presetCategory)
+            .map((preset) {
+              return ActionChip(
+                avatar: FaIcon(
+                  preset.category == CustomAiPresetCategory.selfHosted
+                      ? FontAwesomeIcons.server
+                      : FontAwesomeIcons.bolt,
+                  size: 11,
+                  color: scheme.primary,
+                ),
+                label: Text(preset.label),
+                onPressed: () => _openCustomProviderEditor(preset: preset),
+              );
+            })
+            .toList(),
       ),
       const SizedBox(height: 18),
-      Text(
-        'SAVED PROVIDERS (${providers.length})',
-        style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
-          color: scheme.onSurfaceVariant,
-          letterSpacing: 0.8,
-          fontWeight: FontWeight.w700,
-        ),
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              'SAVED PROVIDERS (${providers.length})',
+              style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                letterSpacing: 0.8,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          if (providers.isNotEmpty)
+            TextButton.icon(
+              onPressed: _testingAll ? null : () => _runTestAll(providers),
+              icon: _testingAll
+                  ? const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const FaIcon(FontAwesomeIcons.gaugeHigh, size: 12),
+              label: Text(_testingAll ? 'Testing...' : 'Test All'),
+            ),
+        ],
       ),
       const SizedBox(height: 8),
       if (providers.isEmpty)
@@ -969,7 +1115,8 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
         )
       else
         ...providers.map((p) {
-          final isTesting = _testingProviderId == p.id;
+          final isTesting = _testingProviderId == p.id || _testingAll;
+          final liveRes = _liveTestResults[p.id];
           return Card(
             margin: const EdgeInsets.only(bottom: 10),
             child: Padding(
@@ -1042,6 +1189,18 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
                       );
                     },
                   ),
+                  if (liveRes != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      liveRes.ok
+                          ? 'Live check: ${liveRes.latencyMs}ms'
+                          : liveRes.message,
+                      style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
+                        color: liveRes.ok ? Colors.green : scheme.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
@@ -1076,7 +1235,13 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
                                       apiKey: key,
                                     );
                                 if (!mounted) return;
-                                setState(() => _testingProviderId = null);
+                                setState(() {
+                                  _testingProviderId = null;
+                                  _liveTestResults = {
+                                    ..._liveTestResults,
+                                    p.id: res,
+                                  };
+                                });
                                 if (res.ok && !p.lastTestedOk) {
                                   await ref
                                       .read(customProvidersProvider.notifier)
@@ -1103,6 +1268,11 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
                       OutlinedButton(
                         onPressed: () => _openCustomProviderEditor(existing: p),
                         child: const Text('Edit'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => _quickPickModelForProvider(p),
+                        icon: const FaIcon(FontAwesomeIcons.listUl, size: 11),
+                        label: const Text('Models'),
                       ),
                       IconButton(
                         tooltip: 'Delete provider',
@@ -1131,6 +1301,181 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
           );
         }),
     ];
+  }
+
+  Future<void> _connectWithOpenRouterOAuth() async {
+    setState(() => _oauthRunning = true);
+    try {
+      final apiKey = await OpenRouterOAuthService.instance
+          .authenticateWithBrowser();
+      if (!mounted) return;
+      if (apiKey == null || apiKey.isEmpty) {
+        setState(() => _oauthRunning = false);
+        return;
+      }
+
+      final preset = RemoteAiService.presets.firstWhere(
+        (p) => p.id == 'openrouter',
+      );
+      final models = await RemoteAiService.instance.fetchAvailableModels(
+        protocol: preset.protocol,
+        baseUrl: preset.baseUrl,
+        apiKey: apiKey,
+      );
+      final chosenModel = models.contains(preset.defaultModelId)
+          ? preset.defaultModelId
+          : (models.isNotEmpty ? models.first : preset.defaultModelId);
+
+      final testRes = await RemoteAiService.instance.testConnection(
+        protocol: preset.protocol,
+        baseUrl: preset.baseUrl,
+        modelId: chosenModel,
+        apiKey: apiKey,
+      );
+
+      final provider = CustomAiProvider(
+        id: 'openrouter_oauth',
+        label: 'OpenRouter (OAuth)',
+        protocol: preset.protocol,
+        baseUrl: preset.baseUrl,
+        modelId: chosenModel,
+        isActive: true,
+        lastTestedOk: testRes.ok,
+        createdAt: DateTime.now(),
+      );
+
+      final notifier = ref.read(customProvidersProvider.notifier);
+      await notifier.saveProvider(provider, apiKey: apiKey);
+      await notifier.activateProvider(provider);
+      if (!mounted) return;
+      setState(() {
+        _oauthRunning = false;
+        _liveTestResults = {..._liveTestResults, provider.id: testRes};
+      });
+      ref.read(toastProvider.notifier).show(
+        'Connected OpenRouter (${models.length} models found)',
+        kind: NimoToastKind.success,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _oauthRunning = false);
+      ref.read(toastProvider.notifier).show(
+        'OpenRouter sign-in failed: $e',
+        kind: NimoToastKind.error,
+      );
+    }
+  }
+
+  Future<void> _runTestAll(List<CustomAiProvider> providers) async {
+    setState(() => _testingAll = true);
+    final results = await RemoteAiService.instance.testAllProviders(
+      providers: providers,
+      readKey: _vault.readCustomAiKey,
+    );
+    if (!mounted) return;
+    final notifier = ref.read(customProvidersProvider.notifier);
+    for (final p in providers) {
+      final res = results[p.id];
+      if (res != null && res.ok && !p.lastTestedOk) {
+        await notifier.saveProvider(p.copyWith(lastTestedOk: true));
+      }
+    }
+    if (!mounted) return;
+    final okCount = results.values.where((r) => r.ok).length;
+    setState(() {
+      _testingAll = false;
+      _liveTestResults = {..._liveTestResults, ...results};
+    });
+    ref.read(toastProvider.notifier).show(
+      'Tested ${providers.length} provider(s): $okCount reachable',
+      kind: okCount > 0 ? NimoToastKind.success : NimoToastKind.error,
+    );
+  }
+
+  Future<void> _quickPickModelForProvider(CustomAiProvider p) async {
+    final key = await _vault.readCustomAiKey(p.id) ?? '';
+    if (!mounted) return;
+    final matchingPreset = RemoteAiService.presets
+        .where((preset) => preset.baseUrl == p.baseUrl)
+        .firstOrNull;
+    final fetchedFuture = RemoteAiService.instance.fetchAvailableModels(
+      protocol: p.protocol,
+      baseUrl: p.baseUrl,
+      apiKey: key,
+    );
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          child: FutureBuilder<List<String>>(
+            future: fetchedFuture,
+            builder: (_, snap) {
+              final suggestions =
+                  matchingPreset?.quickModelSuggestions ?? const <String>[];
+              final fetched = snap.data ?? const <String>[];
+              final combined = {...suggestions, ...fetched}.toList();
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Select Model • ${p.label}',
+                    style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (snap.connectionState == ConnectionState.waiting)
+                    const LinearProgressIndicator(),
+                  const SizedBox(height: 8),
+                  if (combined.isEmpty)
+                    const Text(
+                      'No models returned from this endpoint. Use Edit to enter a Model ID manually.',
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 340),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: combined.length,
+                        itemBuilder: (_, i) {
+                          final modelId = combined[i];
+                          final selected = modelId == p.modelId;
+                          return ListTile(
+                            dense: true,
+                            title: Text(
+                              modelId,
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontWeight: selected
+                                    ? FontWeight.w700
+                                    : FontWeight.w400,
+                              ),
+                            ),
+                            trailing: selected
+                                ? const FaIcon(FontAwesomeIcons.check, size: 12)
+                                : null,
+                            onTap: () async {
+                              final updated = p.copyWith(modelId: modelId);
+                              await ref
+                                  .read(customProvidersProvider.notifier)
+                                  .saveProvider(updated);
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openCustomProviderEditor({
@@ -1350,6 +1695,9 @@ class _CustomProviderEditorSheetState
   ({bool ok, String message, int latencyMs})? _testResult;
   List<String> _fetchedModels = const [];
   String? _formError;
+  String? _detectedHint;
+  String? _savedHfToken;
+  String? _autoFetchedForPresetId;
 
   @override
   void initState() {
@@ -1367,6 +1715,43 @@ class _CustomProviderEditorSheetState
       _labelCtrl.text = preset.label;
       _urlCtrl.text = preset.baseUrl;
       _modelCtrl.text = preset.defaultModelId;
+    }
+    _loadHfToken();
+  }
+
+  Future<void> _loadHfToken() async {
+    final token = await SecureVault().readHuggingFaceToken();
+    if (mounted && token != null && token.trim().isNotEmpty) {
+      setState(() => _savedHfToken = token.trim());
+    }
+  }
+
+  void _handleKeyChanged(String val) {
+    final trimmed = val.trim();
+    if (trimmed.length < 10) {
+      if (_detectedHint != null) setState(() => _detectedHint = null);
+      return;
+    }
+    final detected = RemoteAiService.detectPresetFromApiKey(trimmed);
+    if (detected == null) return;
+
+    final currentUrl = RemoteAiService.normalizeBaseUrl(_urlCtrl.text);
+    final isCurrentlyPresetUrl = RemoteAiService.presets.any(
+      (p) => p.baseUrl == currentUrl,
+    );
+    if (widget.existing == null &&
+        isCurrentlyPresetUrl &&
+        currentUrl != detected.baseUrl) {
+      _applyPreset(detected);
+    }
+    setState(() {
+      _detectedHint = 'Detected ${detected.label} API key';
+    });
+    if (_autoFetchedForPresetId != detected.id &&
+        trimmed.length >= 20 &&
+        !_fetchingModels) {
+      _autoFetchedForPresetId = detected.id;
+      _fetchModels();
     }
   }
 
@@ -1388,6 +1773,7 @@ class _CustomProviderEditorSheetState
       _fetchedModels = const [];
       _testResult = null;
       _formError = null;
+      _detectedHint = null;
     });
   }
 
@@ -1500,19 +1886,24 @@ class _CustomProviderEditorSheetState
             ),
             if (widget.existing == null) ...[
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: RemoteAiService.presets.map((preset) {
-                  final selected =
-                      RemoteAiService.normalizeBaseUrl(_urlCtrl.text) ==
-                      preset.baseUrl;
-                  return ChoiceChip(
-                    label: Text(preset.label),
-                    selected: selected,
-                    onSelected: (_) => _applyPreset(preset),
-                  );
-                }).toList(),
+              SizedBox(
+                height: 38,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: RemoteAiService.presets.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (_, i) {
+                    final preset = RemoteAiService.presets[i];
+                    final selected =
+                        RemoteAiService.normalizeBaseUrl(_urlCtrl.text) ==
+                        preset.baseUrl;
+                    return ChoiceChip(
+                      label: Text(preset.label),
+                      selected: selected,
+                      onSelected: (_) => _applyPreset(preset),
+                    );
+                  },
+                ),
               ),
             ],
             const SizedBox(height: 12),
@@ -1560,9 +1951,10 @@ class _CustomProviderEditorSheetState
             TextField(
               controller: _keyCtrl,
               obscureText: _obscureKey,
+              onChanged: _handleKeyChanged,
               decoration: InputDecoration(
                 labelText: 'API Key (stored in Android Keystore)',
-                hintText: 'Optional for local LAN Ollama/LM Studio',
+                hintText: 'Paste key to auto-detect platform (optional for Ollama)',
                 border: const OutlineInputBorder(),
                 isDense: true,
                 suffixIcon: IconButton(
@@ -1577,6 +1969,45 @@ class _CustomProviderEditorSheetState
                 ),
               ),
             ),
+            if (_detectedHint != null ||
+                (_savedHfToken != null &&
+                    RemoteAiService.normalizeBaseUrl(_urlCtrl.text) ==
+                        'https://router.huggingface.co/v1')) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (_detectedHint != null)
+                    Chip(
+                      avatar: FaIcon(
+                        FontAwesomeIcons.wandMagicSparkles,
+                        size: 11,
+                        color: scheme.primary,
+                      ),
+                      label: Text(
+                        _detectedHint!,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  if (_savedHfToken != null &&
+                      RemoteAiService.normalizeBaseUrl(_urlCtrl.text) ==
+                          'https://router.huggingface.co/v1')
+                    ActionChip(
+                      avatar: const FaIcon(FontAwesomeIcons.key, size: 11),
+                      label: const Text(
+                        'Use Saved HF Token',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                      onPressed: () {
+                        _keyCtrl.text = _savedHfToken!;
+                        _handleKeyChanged(_savedHfToken!);
+                      },
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1606,25 +2037,40 @@ class _CustomProviderEditorSheetState
                 ),
               ],
             ),
-            if (_fetchedModels.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 36,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _fetchedModels.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 6),
-                  itemBuilder: (_, idx) {
-                    final m = _fetchedModels[idx];
-                    return ChoiceChip(
-                      label: Text(m, style: const TextStyle(fontSize: 11.5)),
-                      selected: _modelCtrl.text.trim() == m,
-                      onSelected: (_) => setState(() => _modelCtrl.text = m),
-                    );
-                  },
-                ),
-              ),
-            ],
+            Builder(
+              builder: (_) {
+                final activePreset = RemoteAiService.presets
+                    .where(
+                      (p) =>
+                          p.baseUrl ==
+                          RemoteAiService.normalizeBaseUrl(_urlCtrl.text),
+                    )
+                    .firstOrNull;
+                final chips = _fetchedModels.isNotEmpty
+                    ? _fetchedModels
+                    : (activePreset?.quickModelSuggestions ?? const <String>[]);
+                if (chips.isEmpty) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: SizedBox(
+                    height: 36,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: chips.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 6),
+                      itemBuilder: (_, idx) {
+                        final m = chips[idx];
+                        return ChoiceChip(
+                          label: Text(m, style: const TextStyle(fontSize: 11.5)),
+                          selected: _modelCtrl.text.trim() == m,
+                          onSelected: (_) => setState(() => _modelCtrl.text = m),
+                        );
+                      },
+                    ),
+                  ),
+                );
+              },
+            ),
             if (_formError != null) ...[
               const SizedBox(height: 10),
               Text(

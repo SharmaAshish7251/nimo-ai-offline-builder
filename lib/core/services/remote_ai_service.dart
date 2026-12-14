@@ -9,6 +9,8 @@ import '../ai/prompt_builder.dart';
 import 'app_logger.dart';
 import 'native_bridge.dart';
 
+enum CustomAiPresetCategory { freeAndAccount, cloud, selfHosted }
+
 class CustomAiPreset {
   const CustomAiPreset({
     required this.id,
@@ -17,6 +19,8 @@ class CustomAiPreset {
     required this.baseUrl,
     required this.defaultModelId,
     required this.subtitle,
+    this.category = CustomAiPresetCategory.cloud,
+    this.quickModelSuggestions = const [],
   });
 
   final String id;
@@ -25,6 +29,8 @@ class CustomAiPreset {
   final String baseUrl;
   final String defaultModelId;
   final String subtitle;
+  final CustomAiPresetCategory category;
+  final List<String> quickModelSuggestions;
 }
 
 class RemoteAiService {
@@ -53,12 +59,19 @@ class RemoteAiService {
 
   static const List<CustomAiPreset> presets = [
     CustomAiPreset(
-      id: 'openai',
-      label: 'OpenAI',
+      id: 'openrouter',
+      label: 'OpenRouter',
       protocol: CustomAiProtocol.openAiCompatible,
-      baseUrl: 'https://api.openai.com/v1',
-      defaultModelId: 'gpt-4o-mini',
-      subtitle: 'GPT-4o mini, GPT-4.1, o3-mini',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      defaultModelId: 'qwen/qwen-2.5-coder-32b-instruct',
+      subtitle: '1-tap OAuth • ChatGPT, Claude, DeepSeek, Gemini',
+      category: CustomAiPresetCategory.freeAndAccount,
+      quickModelSuggestions: [
+        'qwen/qwen-2.5-coder-32b-instruct:free',
+        'deepseek/deepseek-chat-v3-0324:free',
+        'openai/gpt-4o-mini',
+        'anthropic/claude-sonnet-4',
+      ],
     ),
     CustomAiPreset(
       id: 'gemini',
@@ -66,7 +79,100 @@ class RemoteAiService {
       protocol: CustomAiProtocol.gemini,
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
       defaultModelId: 'gemini-2.5-flash',
-      subtitle: 'Gemini 2.5 Flash / Pro',
+      subtitle: 'Free AI Studio tier • Gemini 2.5 Flash / Pro',
+      category: CustomAiPresetCategory.freeAndAccount,
+      quickModelSuggestions: [
+        'gemini-2.5-flash',
+        'gemini-2.5-pro',
+        'gemini-2.0-flash',
+      ],
+    ),
+    CustomAiPreset(
+      id: 'github_models',
+      label: 'GitHub Models',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://models.inference.ai.azure.com',
+      defaultModelId: 'gpt-4o-mini',
+      subtitle: 'Free GitHub token • GPT-4o, DeepSeek, Llama',
+      category: CustomAiPresetCategory.freeAndAccount,
+      quickModelSuggestions: [
+        'gpt-4o-mini',
+        'gpt-4o',
+        'DeepSeek-R1',
+        'Meta-Llama-3.3-70B-Instruct',
+      ],
+    ),
+    CustomAiPreset(
+      id: 'hf_router',
+      label: 'Hugging Face Router',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://router.huggingface.co/v1',
+      defaultModelId: 'Qwen/Qwen2.5-Coder-32B-Instruct',
+      subtitle: 'Reuses HF token • Open coding & chat models',
+      category: CustomAiPresetCategory.freeAndAccount,
+      quickModelSuggestions: [
+        'Qwen/Qwen2.5-Coder-32B-Instruct',
+        'deepseek-ai/DeepSeek-V3',
+        'meta-llama/Llama-3.3-70B-Instruct',
+      ],
+    ),
+    CustomAiPreset(
+      id: 'groq',
+      label: 'Groq',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://api.groq.com/openai/v1',
+      defaultModelId: 'llama-3.3-70b-versatile',
+      subtitle: 'Free tier • Ultra-fast LPU Llama / Qwen',
+      category: CustomAiPresetCategory.freeAndAccount,
+      quickModelSuggestions: [
+        'llama-3.3-70b-versatile',
+        'qwen/qwen3-32b',
+        'llama-3.1-8b-instant',
+      ],
+    ),
+    CustomAiPreset(
+      id: 'cerebras',
+      label: 'Cerebras',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://api.cerebras.ai/v1',
+      defaultModelId: 'llama-3.3-70b',
+      subtitle: 'Free tier • Instant token speed',
+      category: CustomAiPresetCategory.freeAndAccount,
+      quickModelSuggestions: ['llama-3.3-70b', 'qwen-3-32b', 'llama3.1-8b'],
+    ),
+    CustomAiPreset(
+      id: 'nvidia_nim',
+      label: 'Nvidia NIM',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://integrate.api.nvidia.com/v1',
+      defaultModelId: 'deepseek-ai/deepseek-r1',
+      subtitle: 'Free dev credits • DeepSeek, Qwen, Nemotron',
+      category: CustomAiPresetCategory.freeAndAccount,
+      quickModelSuggestions: [
+        'deepseek-ai/deepseek-r1',
+        'qwen/qwen2.5-coder-32b-instruct',
+        'meta/llama-3.3-70b-instruct',
+      ],
+    ),
+    CustomAiPreset(
+      id: 'deepseek',
+      label: 'DeepSeek',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://api.deepseek.com/v1',
+      defaultModelId: 'deepseek-chat',
+      subtitle: 'DeepSeek V3 / R1 • High-value coding & reasoning',
+      category: CustomAiPresetCategory.cloud,
+      quickModelSuggestions: ['deepseek-chat', 'deepseek-reasoner'],
+    ),
+    CustomAiPreset(
+      id: 'openai',
+      label: 'OpenAI',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://api.openai.com/v1',
+      defaultModelId: 'gpt-4o-mini',
+      subtitle: 'GPT-4o mini, GPT-4.1, o3-mini',
+      category: CustomAiPresetCategory.cloud,
+      quickModelSuggestions: ['gpt-4o-mini', 'gpt-4.1', 'o3-mini'],
     ),
     CustomAiPreset(
       id: 'anthropic',
@@ -75,32 +181,145 @@ class RemoteAiService {
       baseUrl: 'https://api.anthropic.com/v1',
       defaultModelId: 'claude-sonnet-4-6',
       subtitle: 'Claude Sonnet / Haiku',
+      category: CustomAiPresetCategory.cloud,
+      quickModelSuggestions: [
+        'claude-sonnet-4-6',
+        'claude-haiku-4-5',
+        'claude-opus-4-6',
+      ],
     ),
     CustomAiPreset(
-      id: 'openrouter',
-      label: 'OpenRouter',
+      id: 'mistral',
+      label: 'Mistral AI',
       protocol: CustomAiProtocol.openAiCompatible,
-      baseUrl: 'https://openrouter.ai/api/v1',
-      defaultModelId: 'qwen/qwen-2.5-coder-32b-instruct',
-      subtitle: 'Multi-provider gateway',
+      baseUrl: 'https://api.mistral.ai/v1',
+      defaultModelId: 'codestral-latest',
+      subtitle: 'Codestral & Mistral Large',
+      category: CustomAiPresetCategory.cloud,
+      quickModelSuggestions: [
+        'codestral-latest',
+        'mistral-large-latest',
+        'mistral-small-latest',
+      ],
     ),
     CustomAiPreset(
-      id: 'groq',
-      label: 'Groq',
+      id: 'xai',
+      label: 'xAI (Grok)',
       protocol: CustomAiProtocol.openAiCompatible,
-      baseUrl: 'https://api.groq.com/openai/v1',
-      defaultModelId: 'llama-3.3-70b-versatile',
-      subtitle: 'Ultra-fast Llama / Qwen',
+      baseUrl: 'https://api.x.ai/v1',
+      defaultModelId: 'grok-3-mini',
+      subtitle: 'Grok 3 / Grok 3 mini',
+      category: CustomAiPresetCategory.cloud,
+      quickModelSuggestions: ['grok-3-mini', 'grok-3'],
+    ),
+    CustomAiPreset(
+      id: 'together',
+      label: 'Together AI',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://api.together.xyz/v1',
+      defaultModelId: 'Qwen/Qwen2.5-Coder-32B-Instruct',
+      subtitle: 'Qwen Coder, DeepSeek, Llama hosted',
+      category: CustomAiPresetCategory.cloud,
+    ),
+    CustomAiPreset(
+      id: 'fireworks',
+      label: 'Fireworks AI',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://api.fireworks.ai/inference/v1',
+      defaultModelId: 'accounts/fireworks/models/deepseek-v3',
+      subtitle: 'Low-latency Qwen / DeepSeek serverless',
+      category: CustomAiPresetCategory.cloud,
+    ),
+    CustomAiPreset(
+      id: 'perplexity',
+      label: 'Perplexity',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'https://api.perplexity.ai',
+      defaultModelId: 'sonar',
+      subtitle: 'Web-grounded Q&A (best for Chats mode)',
+      category: CustomAiPresetCategory.cloud,
+      quickModelSuggestions: ['sonar', 'sonar-pro'],
+    ),
+    CustomAiPreset(
+      id: 'freellmapi',
+      label: 'FreeLLMAPI',
+      protocol: CustomAiProtocol.openAiCompatible,
+      baseUrl: 'http://127.0.0.1:3001/v1',
+      defaultModelId: 'auto',
+      subtitle: 'Self-hosted proxy (freellmapi.co) • auto / fast / smart',
+      category: CustomAiPresetCategory.selfHosted,
+      quickModelSuggestions: [
+        'auto',
+        'auto:smart',
+        'auto:fast',
+        'auto:reliable',
+      ],
     ),
     CustomAiPreset(
       id: 'custom_url',
       label: 'Custom URL',
       protocol: CustomAiProtocol.openAiCompatible,
-      baseUrl: 'http://192.168.1.10:11434/v1',
+      baseUrl: 'http://127.0.0.1:11434/v1',
       defaultModelId: 'qwen2.5-coder:7b',
-      subtitle: 'Local Ollama, LM Studio, vLLM',
+      subtitle: 'Local Ollama, LM Studio, vLLM, or custom endpoint',
+      category: CustomAiPresetCategory.selfHosted,
     ),
   ];
+
+  static CustomAiPreset? detectPresetFromApiKey(String rawKey) {
+    final key = rawKey.trim();
+    if (key.isEmpty) return null;
+
+    String? matchedId;
+    if (key.startsWith('sk-or-')) {
+      matchedId = 'openrouter';
+    } else if (key.startsWith('sk-ant-')) {
+      matchedId = 'anthropic';
+    } else if (key.startsWith('AIza')) {
+      matchedId = 'gemini';
+    } else if (key.startsWith('gsk_')) {
+      matchedId = 'groq';
+    } else if (key.startsWith('hf_')) {
+      matchedId = 'hf_router';
+    } else if (key.startsWith('github_pat_') || key.startsWith('ghp_')) {
+      matchedId = 'github_models';
+    } else if (key.startsWith('nvapi-')) {
+      matchedId = 'nvidia_nim';
+    } else if (key.startsWith('xai-')) {
+      matchedId = 'xai';
+    } else if (key.startsWith('pplx-')) {
+      matchedId = 'perplexity';
+    } else if (key.startsWith('csk-')) {
+      matchedId = 'cerebras';
+    } else if (key.startsWith('freellmapi-')) {
+      matchedId = 'freellmapi';
+    } else if (key.startsWith('sk-proj-') || key.startsWith('sk-svcacct-')) {
+      matchedId = 'openai';
+    }
+
+    if (matchedId == null) return null;
+    return presets.where((p) => p.id == matchedId).firstOrNull;
+  }
+
+  Future<Map<String, ({bool ok, String message, int latencyMs})>>
+  testAllProviders({
+    required List<CustomAiProvider> providers,
+    required Future<String?> Function(String providerId) readKey,
+  }) async {
+    final entries = await Future.wait(
+      providers.map((p) async {
+        final key = await readKey(p.id) ?? '';
+        final res = await testConnection(
+          protocol: p.protocol,
+          baseUrl: p.baseUrl,
+          modelId: p.modelId,
+          apiKey: key,
+        );
+        return MapEntry(p.id, res);
+      }),
+    );
+    return Map.fromEntries(entries);
+  }
 
   static String normalizeBaseUrl(String raw) {
     var trimmed = raw.trim();
@@ -231,7 +450,7 @@ class RemoteAiService {
     try {
       switch (protocol) {
         case CustomAiProtocol.openAiCompatible:
-          final resp = await _dio.get<Map<String, dynamic>>(
+          final resp = await _dio.get<dynamic>(
             '$cleanBase/models',
             options: Options(
               headers: {
@@ -239,10 +458,23 @@ class RemoteAiService {
               },
             ),
           );
-          final data = resp.data?['data'] as List<dynamic>? ?? const [];
-          return data
-              .map((e) => (e as Map<String, dynamic>)['id'] as String? ?? '')
+          final body = resp.data;
+          final rawList = body is Map<String, dynamic>
+              ? (body['data'] as List<dynamic>? ?? const [])
+              : body is List<dynamic>
+              ? body
+              : const <dynamic>[];
+          return rawList
+              .map((e) {
+                if (e is Map<String, dynamic>) {
+                  return (e['id'] as String?) ??
+                      (e['name'] as String?) ??
+                      '';
+                }
+                return '';
+              })
               .where((id) => id.isNotEmpty)
+              .toSet()
               .toList()
             ..sort();
         case CustomAiProtocol.gemini:

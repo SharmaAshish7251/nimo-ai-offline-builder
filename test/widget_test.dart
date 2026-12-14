@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nimo_ai/app.dart';
@@ -50,12 +51,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('Custom AI Models & API Keys'), findsOneWidget);
-      expect(find.text('OpenAI'), findsOneWidget);
+      expect(find.text('1-Tap Sign-In with OpenRouter'), findsOneWidget);
+      expect(find.text('Sign in with OpenRouter'), findsOneWidget);
+      expect(find.text('Free / Account'), findsOneWidget);
+      expect(find.text('Cloud APIs'), findsOneWidget);
+      expect(find.text('Self-Hosted'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Google Gemini'));
       expect(find.text('Google Gemini'), findsOneWidget);
-      expect(find.text('Anthropic Claude'), findsOneWidget);
-      expect(find.text('OpenRouter'), findsOneWidget);
-      expect(find.text('Groq'), findsOneWidget);
-      expect(find.text('Custom URL'), findsOneWidget);
+      await tester.ensureVisible(find.text('DeepSeek'));
+      expect(find.text('DeepSeek'), findsOneWidget);
+      await tester.ensureVisible(find.text('FreeLLMAPI'));
+      expect(find.text('FreeLLMAPI'), findsOneWidget);
 
       await tester.ensureVisible(find.text('Google Gemini'));
       await tester.tap(find.text('Google Gemini'));
@@ -65,6 +72,17 @@ void main() {
       expect(find.text('Add Custom AI Model Key'), findsOneWidget);
       expect(find.text('Fetch Models'), findsOneWidget);
       expect(find.text('Save & Activate'), findsOneWidget);
+
+      final apiKeyField = find.widgetWithText(
+        TextField,
+        'API Key (stored in Android Keystore)',
+      );
+      await tester.enterText(apiKeyField, 'freellmapi-demo-key');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Detected FreeLLMAPI API key'), findsOneWidget);
+      expect(find.text('auto:fast'), findsOneWidget);
     },
   );
 }
