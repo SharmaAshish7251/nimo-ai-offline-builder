@@ -72,6 +72,7 @@ class ChatMessage {
     this.followUpChips = const [],
     this.responseTimeMs,
     this.firstTokenMs,
+    this.tokenCount,
   });
 
   final String id;
@@ -85,6 +86,7 @@ class ChatMessage {
   final List<String> followUpChips;
   final int? responseTimeMs;
   final int? firstTokenMs;
+  final int? tokenCount;
 
   ChatMessage copyWith({
     String? content,
@@ -94,6 +96,7 @@ class ChatMessage {
     List<String>? followUpChips,
     int? responseTimeMs,
     int? firstTokenMs,
+    int? tokenCount,
   }) {
     return ChatMessage(
       id: id,
@@ -107,6 +110,7 @@ class ChatMessage {
       followUpChips: followUpChips ?? this.followUpChips,
       responseTimeMs: responseTimeMs ?? this.responseTimeMs,
       firstTokenMs: firstTokenMs ?? this.firstTokenMs,
+      tokenCount: tokenCount ?? this.tokenCount,
     );
   }
 }
@@ -127,6 +131,59 @@ class FileCheckpoint {
   final String filePath;
   final String? previousContent; // null means file did not exist before edit
   final DateTime createdAt;
+}
+
+enum CustomAiProtocol { openAiCompatible, gemini, anthropic }
+
+class CustomAiProvider {
+  const CustomAiProvider({
+    required this.id,
+    required this.label,
+    required this.protocol,
+    required this.baseUrl,
+    required this.modelId,
+    required this.createdAt,
+    this.isActive = false,
+    this.lastTestedOk = false,
+  });
+
+  final String id;
+  final String label;
+  final CustomAiProtocol protocol;
+  final String baseUrl;
+  final String modelId;
+  final bool isActive;
+  final bool lastTestedOk;
+  final DateTime createdAt;
+
+  bool get isLocalNetworkEndpoint {
+    final uri = Uri.tryParse(baseUrl);
+    final host = uri?.host.toLowerCase() ?? '';
+    return host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host.startsWith('192.168.') ||
+        host.startsWith('10.');
+  }
+
+  CustomAiProvider copyWith({
+    String? label,
+    CustomAiProtocol? protocol,
+    String? baseUrl,
+    String? modelId,
+    bool? isActive,
+    bool? lastTestedOk,
+  }) {
+    return CustomAiProvider(
+      id: id,
+      label: label ?? this.label,
+      protocol: protocol ?? this.protocol,
+      baseUrl: baseUrl ?? this.baseUrl,
+      modelId: modelId ?? this.modelId,
+      isActive: isActive ?? this.isActive,
+      lastTestedOk: lastTestedOk ?? this.lastTestedOk,
+      createdAt: createdAt,
+    );
+  }
 }
 
 enum ModelCategory { coding, general }

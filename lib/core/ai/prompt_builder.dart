@@ -8,6 +8,19 @@ class PromptBuilder {
   static const systemMarker = '<<NIMO_SYS>>';
   static const userMarker = '<<NIMO_USER>>';
 
+  static ({String system, String user}) splitSystemAndUser(String prompt) {
+    final sysIdx = prompt.indexOf(systemMarker);
+    final userIdx = prompt.indexOf(userMarker);
+    if (sysIdx != -1 && userIdx != -1 && userIdx > sysIdx) {
+      final sys = prompt
+          .substring(sysIdx + systemMarker.length, userIdx)
+          .trim();
+      final usr = prompt.substring(userIdx + userMarker.length).trim();
+      return (system: sys, user: usr);
+    }
+    return (system: '', user: prompt.trim());
+  }
+
   static String toDartPackageName(String rawName) {
     var slug = rawName
         .toLowerCase()

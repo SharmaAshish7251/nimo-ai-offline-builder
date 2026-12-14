@@ -97,6 +97,18 @@ class SecureVault {
   Future<String?> readKeystorePassword() =>
       _storage.read(key: _keystorePasswordKey);
 
+  static String _customAiKeyName(String providerId) =>
+      'nimo_custom_ai_key_$providerId';
+
+  Future<void> saveCustomAiKey(String providerId, String? apiKey) =>
+      _writeOrDelete(_customAiKeyName(providerId), apiKey);
+
+  Future<String?> readCustomAiKey(String providerId) =>
+      _storage.read(key: _customAiKeyName(providerId));
+
+  Future<void> deleteCustomAiKey(String providerId) =>
+      _storage.delete(key: _customAiKeyName(providerId));
+
   Future<void> _writeOrDelete(String key, String? value) async {
     if (value == null || value.trim().isEmpty) {
       await _storage.delete(key: key);

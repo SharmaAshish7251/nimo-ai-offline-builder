@@ -16,7 +16,7 @@ class AppDatabase {
     final dbPath = p.join(docsDir.path, 'nimo_ai.db');
     _db = await openDatabase(
       dbPath,
-      version: 5,
+      version: 6,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -52,6 +52,7 @@ class AppDatabase {
         follow_up_chips TEXT NOT NULL DEFAULT '',
         response_time_ms INTEGER,
         first_token_ms INTEGER,
+        token_count INTEGER,
         created_at INTEGER NOT NULL
       )
     ''');
@@ -111,6 +112,19 @@ class AppDatabase {
       )
     ''');
 
+    await db.execute('''
+      CREATE TABLE custom_ai_providers (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        protocol TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 0,
+        last_tested_ok INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+
     await db.execute(
       'CREATE INDEX idx_messages_project_created ON messages (project_id, created_at)',
     );
@@ -160,6 +174,27 @@ class AppDatabase {
       for (final sql in const [
         'CREATE INDEX IF NOT EXISTS idx_messages_project_created ON messages (project_id, created_at)',
         'CREATE INDEX IF NOT EXISTS idx_checkpoints_project_file_created ON checkpoints (project_id, file_path, created_at)',
+      ]) {
+        try {
+          await db.execute(sql);
+        } catch (_) {}
+      }
+    }
+    if (oldVersion < 6) {
+      for (final sql in const [
+        'ALTER TABLE messages ADD COLUMN token_count INTEGER',
+        '''
+        CREATE TABLE IF NOT EXISTS custom_ai_providers (
+          id TEXT PRIMARY KEY,
+          label TEXT NOT NULL,
+          protocol TEXT NOT NULL,
+          base_url TEXT NOT NULL,
+          model_id TEXT NOT NULL,
+          is_active INTEGER NOT NULL DEFAULT 0,
+          last_tested_ok INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        )
+        ''',
       ]) {
         try {
           await db.execute(sql);
@@ -225,6 +260,7 @@ class AppDatabase {
       'follow_up_chips': msg.followUpChips.join('\n'),
       'response_time_ms': msg.responseTimeMs,
       'first_token_ms': msg.firstTokenMs,
+      'token_count': msg.tokenCount,
       'created_at': msg.createdAt.millisecondsSinceEpoch,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
@@ -282,6 +318,48 @@ class AppDatabase {
     return cp;
   }
 
+  Future<List<FileCheckpoint>> popLatestTurnCheckpoints(
+    String projectId,
+  ) async {
+    final db = await database;
+    final latestRows = await db.query(
+      'checkpoints',
+      columns: ['message_id'],
+      where: 'project_id = ?',
+      whereArgs: [projectId],
+      orderBy: 'created_at DESC',
+      limit: 1,
+    );
+    if (latestRows.isEmpty) return const [];
+    final messageId = latestRows.first['message_id'] as String;
+    final rows = await db.query(
+      'checkpoints',
+      where: 'project_id = ? AND message_id = ?',
+      whereArgs: [projectId, messageId],
+      orderBy: 'created_at DESC',
+    );
+    final out = rows
+        .map(
+          (r) => FileCheckpoint(
+            id: r['id'] as String,
+            projectId: r['project_id'] as String,
+            messageId: r['message_id'] as String,
+            filePath: r['file_path'] as String,
+            previousContent: r['previous_content'] as String?,
+            createdAt: DateTime.fromMillisecondsSinceEpoch(
+              r['created_at'] as int,
+            ),
+          ),
+        )
+        .toList();
+    await db.delete(
+      'checkpoints',
+      where: 'project_id = ? AND message_id = ?',
+      whereArgs: [projectId, messageId],
+    );
+    return out;
+  }
+
   Future<List<LocalModelInfo>> listSavedCustomModels() async {
     final db = await database;
     final rows = await db.query('models');
@@ -336,6 +414,7 @@ class AppDatabase {
     final db = await database;
     if (isActive) {
       await db.update('models', {'is_active': 0});
+      await db.update('custom_ai_providers', {'is_active': 0});
     }
     if (metadata == null) {
       final updated = await db.update(
@@ -371,6 +450,66 @@ class AppDatabase {
   Future<void> deleteModelRecord(String id) async {
     final db = await database;
     await db.delete('models', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<List<CustomAiProvider>> listCustomProviders() async {
+    final db = await database;
+    final rows = await db.query(
+      'custom_ai_providers',
+      orderBy: 'is_active DESC, created_at DESC',
+    );
+    return rows.map((r) {
+      return CustomAiProvider(
+        id: r['id'] as String,
+        label: r['label'] as String,
+        protocol: CustomAiProtocol.values.firstWhere(
+          (e) => e.name == r['protocol'],
+          orElse: () => CustomAiProtocol.openAiCompatible,
+        ),
+        baseUrl: r['base_url'] as String,
+        modelId: r['model_id'] as String,
+        isActive: (r['is_active'] as int? ?? 0) == 1,
+        lastTestedOk: (r['last_tested_ok'] as int? ?? 0) == 1,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
+      );
+    }).toList();
+  }
+
+  Future<void> upsertCustomProvider(CustomAiProvider provider) async {
+    final db = await database;
+    if (provider.isActive) {
+      await db.update('models', {'is_active': 0});
+      await db.update('custom_ai_providers', {'is_active': 0});
+    }
+    await db.insert('custom_ai_providers', {
+      'id': provider.id,
+      'label': provider.label,
+      'protocol': provider.protocol.name,
+      'base_url': provider.baseUrl,
+      'model_id': provider.modelId,
+      'is_active': provider.isActive ? 1 : 0,
+      'last_tested_ok': provider.lastTestedOk ? 1 : 0,
+      'created_at': provider.createdAt.millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> setActiveCustomProvider(String? providerId) async {
+    final db = await database;
+    await db.update('custom_ai_providers', {'is_active': 0});
+    if (providerId != null) {
+      await db.update('models', {'is_active': 0});
+      await db.update(
+        'custom_ai_providers',
+        {'is_active': 1},
+        where: 'id = ?',
+        whereArgs: [providerId],
+      );
+    }
+  }
+
+  Future<void> deleteCustomProvider(String id) async {
+    final db = await database;
+    await db.delete('custom_ai_providers', where: 'id = ?', whereArgs: [id]);
   }
 
   Future<List<BuildRecord>> listBuilds() async {
@@ -497,6 +636,7 @@ class AppDatabase {
       followUpChips: chipsRaw.isEmpty ? const [] : chipsRaw.split('\n'),
       responseTimeMs: r['response_time_ms'] as int?,
       firstTokenMs: r['first_token_ms'] as int?,
+      tokenCount: r['token_count'] as int?,
       createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
     );
   }
