@@ -57,14 +57,27 @@ void main() {
       expect(find.text('Cloud APIs'), findsOneWidget);
       expect(find.text('Self-Hosted'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Google Gemini'));
+      final sheetScrollable = find.descendant(
+        of: find.byType(DraggableScrollableSheet),
+        matching: find.byType(Scrollable),
+      ).first;
+
+      await tester.scrollUntilVisible(
+        find.text('FreeLLMAPI'),
+        150,
+        scrollable: sheetScrollable,
+      );
       expect(find.text('Google Gemini'), findsOneWidget);
-      await tester.ensureVisible(find.text('DeepSeek'));
       expect(find.text('DeepSeek'), findsOneWidget);
-      await tester.ensureVisible(find.text('FreeLLMAPI'));
       expect(find.text('FreeLLMAPI'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Google Gemini'));
+      await tester.scrollUntilVisible(
+        find.text('Google Gemini'),
+        -120,
+        scrollable: sheetScrollable,
+      );
+      await tester.drag(sheetScrollable, const Offset(0, 120));
+      await tester.pump();
       await tester.tap(find.text('Google Gemini'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -77,11 +90,13 @@ void main() {
         TextField,
         'API Key (stored in Android Keystore)',
       );
+      await tester.ensureVisible(apiKeyField);
       await tester.enterText(apiKeyField, 'freellmapi-demo-key');
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('Detected FreeLLMAPI API key'), findsOneWidget);
+      await tester.ensureVisible(find.text('auto:fast'));
       expect(find.text('auto:fast'), findsOneWidget);
     },
   );

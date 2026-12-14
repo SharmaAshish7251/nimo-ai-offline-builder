@@ -16,7 +16,7 @@ class AppDatabase {
     final dbPath = p.join(docsDir.path, 'nimo_ai.db');
     _db = await openDatabase(
       dbPath,
-      version: 6,
+      version: 7,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -35,6 +35,7 @@ class AppDatabase {
         vercel_project_id TEXT,
         root_path TEXT NOT NULL,
         is_pinned INTEGER NOT NULL DEFAULT 0,
+        memory_summary TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -131,6 +132,21 @@ class AppDatabase {
     await db.execute(
       'CREATE INDEX idx_checkpoints_project_file_created ON checkpoints (project_id, file_path, created_at)',
     );
+
+    await db.execute('''
+      CREATE TABLE memories (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        project_id TEXT,
+        fact TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'auto',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX idx_memories_scope_project ON memories (scope, project_id, updated_at)',
+    );
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -201,6 +217,27 @@ class AppDatabase {
         } catch (_) {}
       }
     }
+    if (oldVersion < 7) {
+      for (final sql in const [
+        "ALTER TABLE projects ADD COLUMN memory_summary TEXT NOT NULL DEFAULT ''",
+        '''
+        CREATE TABLE IF NOT EXISTS memories (
+          id TEXT PRIMARY KEY,
+          scope TEXT NOT NULL,
+          project_id TEXT,
+          fact TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'auto',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )
+        ''',
+        'CREATE INDEX IF NOT EXISTS idx_memories_scope_project ON memories (scope, project_id, updated_at)',
+      ]) {
+        try {
+          await db.execute(sql);
+        } catch (_) {}
+      }
+    }
   }
 
   Future<List<Project>> listProjects() async {
@@ -224,6 +261,7 @@ class AppDatabase {
       'vercel_project_id': project.vercelProjectId,
       'root_path': project.rootPath,
       'is_pinned': project.isPinned ? 1 : 0,
+      'memory_summary': project.memorySummary,
       'created_at': project.createdAt.millisecondsSinceEpoch,
       'updated_at': project.updatedAt.millisecondsSinceEpoch,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
@@ -512,6 +550,99 @@ class AppDatabase {
     await db.delete('custom_ai_providers', where: 'id = ?', whereArgs: [id]);
   }
 
+  Future<List<MemoryFact>> listMemories({String? projectId}) async {
+    final db = await database;
+    final rows = projectId == null
+        ? await db.query('memories', orderBy: 'updated_at DESC')
+        : await db.query(
+            'memories',
+            where: "scope = 'global' OR project_id = ?",
+            whereArgs: [projectId],
+            orderBy: 'updated_at DESC',
+          );
+    return rows.map((r) {
+      return MemoryFact(
+        id: r['id'] as String,
+        scope: (r['scope'] as String) == 'project'
+            ? MemoryScope.project
+            : MemoryScope.global,
+        projectId: r['project_id'] as String?,
+        fact: r['fact'] as String,
+        source: (r['source'] as String?) ?? 'auto',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
+        updatedAt: DateTime.fromMillisecondsSinceEpoch(r['updated_at'] as int),
+      );
+    }).toList();
+  }
+
+  Future<void> upsertMemory(MemoryFact fact) async {
+    final db = await database;
+    await db.insert('memories', {
+      'id': fact.id,
+      'scope': fact.scope.name,
+      'project_id': fact.projectId,
+      'fact': fact.fact,
+      'source': fact.source,
+      'created_at': fact.createdAt.millisecondsSinceEpoch,
+      'updated_at': fact.updatedAt.millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+    // Enforce bounded cap (max 50 global + 30 per-project) so memory stays tiny.
+    final cap = fact.scope == MemoryScope.global ? 50 : 30;
+    final overflow = await db.query(
+      'memories',
+      columns: ['id'],
+      where: fact.scope == MemoryScope.global
+          ? "scope = 'global'"
+          : "scope = 'project' AND project_id = ?",
+      whereArgs: fact.scope == MemoryScope.global ? null : [fact.projectId],
+      orderBy: 'updated_at DESC',
+      offset: cap,
+    );
+    for (final row in overflow) {
+      await db.delete('memories', where: 'id = ?', whereArgs: [row['id']]);
+    }
+  }
+
+  Future<void> deleteMemory(String id) async {
+    final db = await database;
+    await db.delete('memories', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> clearMemories({String? projectId}) async {
+    final db = await database;
+    if (projectId == null) {
+      await db.delete('memories');
+      await db.update('projects', {'memory_summary': ''});
+    } else {
+      await db.delete(
+        'memories',
+        where: 'project_id = ?',
+        whereArgs: [projectId],
+      );
+      await db.update(
+        'projects',
+        {'memory_summary': ''},
+        where: 'id = ?',
+        whereArgs: [projectId],
+      );
+    }
+  }
+
+  Future<int> estimateMemoryStorageBytes() async {
+    final db = await database;
+    final memRows = await db.query('memories', columns: ['fact', 'source']);
+    final projRows = await db.query('projects', columns: ['memory_summary']);
+    var bytes = 0;
+    for (final r in memRows) {
+      bytes += ((r['fact'] as String?)?.length ?? 0) + 64;
+    }
+    for (final r in projRows) {
+      bytes += ((r['memory_summary'] as String?)?.length ?? 0);
+    }
+    return bytes;
+  }
+
   Future<List<BuildRecord>> listBuilds() async {
     final db = await database;
     final rows = await db.query('builds', orderBy: 'created_at DESC');
@@ -614,6 +745,7 @@ class AppDatabase {
       vercelProjectId: r['vercel_project_id'] as String?,
       rootPath: r['root_path'] as String,
       isPinned: (r['is_pinned'] as int? ?? 0) == 1,
+      memorySummary: (r['memory_summary'] as String?) ?? '',
       createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(r['updated_at'] as int),
     );

@@ -19,6 +19,7 @@ class Project {
     this.githubRepo,
     this.vercelProjectId,
     this.isPinned = false,
+    this.memorySummary = '',
   });
 
   final String id;
@@ -30,6 +31,7 @@ class Project {
   final String? githubRepo;
   final String? vercelProjectId;
   final bool isPinned;
+  final String memorySummary;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -41,6 +43,7 @@ class Project {
     String? githubRepo,
     String? vercelProjectId,
     bool? isPinned,
+    String? memorySummary,
     DateTime? updatedAt,
   }) {
     return Project(
@@ -53,6 +56,47 @@ class Project {
       githubRepo: githubRepo ?? this.githubRepo,
       vercelProjectId: vercelProjectId ?? this.vercelProjectId,
       isPinned: isPinned ?? this.isPinned,
+      memorySummary: memorySummary ?? this.memorySummary,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+}
+
+enum MemoryScope { global, project }
+
+class MemoryFact {
+  const MemoryFact({
+    required this.id,
+    required this.scope,
+    required this.fact,
+    required this.createdAt,
+    required this.updatedAt,
+    this.projectId,
+    this.source = 'auto',
+  });
+
+  final String id;
+  final MemoryScope scope;
+  final String? projectId;
+  final String fact;
+  final String source; // 'auto' | 'user'
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  MemoryFact copyWith({
+    MemoryScope? scope,
+    String? projectId,
+    String? fact,
+    String? source,
+    DateTime? updatedAt,
+  }) {
+    return MemoryFact(
+      id: id,
+      scope: scope ?? this.scope,
+      projectId: projectId ?? this.projectId,
+      fact: fact ?? this.fact,
+      source: source ?? this.source,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
