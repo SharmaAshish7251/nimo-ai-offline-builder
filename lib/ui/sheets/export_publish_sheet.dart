@@ -327,7 +327,7 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
     });
 
     // Mutual exclusion: unload LLM before local packaging
-    await NativeBridge.instance.unloadModel();
+    await ref.read(modelsProvider.notifier).unloadActiveModel();
 
     final exportsPath = await ProjectWorkspace.instance.exportsDirPath();
     final safeName = project.name.toLowerCase().replaceAll(

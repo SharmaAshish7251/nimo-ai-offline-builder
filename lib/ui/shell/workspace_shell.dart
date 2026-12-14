@@ -94,6 +94,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
   Widget build(BuildContext context) {
     final ws = ref.watch(workspaceProvider);
     final models = ref.watch(modelsProvider);
+    final runtimeStatus = ref.watch(modelRuntimeStatusProvider);
     final strings = ref.watch(stringsProvider);
     final inbox = ref.watch(inboxProvider);
     final toast = ref.watch(toastProvider);
@@ -108,6 +109,15 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
         .where((e) => e.level.name == 'error')
         .length;
     final scheme = Theme.of(context).colorScheme;
+    final statusColor = downloading != null
+        ? scheme.primary
+        : activeModel != null
+        ? (runtimeStatus.modelLoaded
+              ? Colors.green
+              : runtimeStatus.fileExistsOnDisk
+              ? Colors.amber
+              : scheme.error)
+        : scheme.outline;
 
     return NimoToastOverlay(
       toast: toast,
@@ -136,6 +146,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: ActionChip(
+                tooltip: runtimeStatus.statusMessage,
                 visualDensity: VisualDensity.compact,
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 avatar: Container(
@@ -143,11 +154,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                   height: 8,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: activeModel != null
-                        ? Colors.green
-                        : downloading != null
-                        ? scheme.primary
-                        : scheme.outline,
+                    color: statusColor,
                   ),
                 ),
                 label: Row(

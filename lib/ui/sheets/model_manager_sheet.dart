@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -48,6 +50,9 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
   void initState() {
     super.initState();
     _loadTokenState();
+    Future<void>.microtask(
+      () => ref.read(modelRuntimeStatusProvider.notifier).refresh(),
+    );
   }
 
   Future<void> _loadTokenState() async {
@@ -183,9 +188,13 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
   @override
   Widget build(BuildContext context) {
     final allModels = ref.watch(modelsProvider);
+    final runtimeStatus = ref.watch(modelRuntimeStatusProvider);
     final models = _categoryFilter == null
         ? allModels
         : allModels.where((m) => m.category == _categoryFilter).toList();
+    final activeModel = allModels
+        .where((m) => m.isActive && m.isDownloaded)
+        .firstOrNull;
     final profile = ref.watch(deviceProfileProvider);
     final deviceRamGb = (profile.totalRamMb / 1024).round();
     final scheme = Theme.of(context).colorScheme;
@@ -236,6 +245,20 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
               style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
+            ),
+            const SizedBox(height: 12),
+            _LocalModelStatusCard(
+              status: runtimeStatus,
+              activeModel: activeModel,
+              onCheck: () =>
+                  ref.read(modelRuntimeStatusProvider.notifier).refresh(),
+              onLoad: activeModel == null
+                  ? null
+                  : () => ref
+                        .read(modelsProvider.notifier)
+                        .activateModel(activeModel),
+              onUnload: () =>
+                  ref.read(modelsProvider.notifier).unloadActiveModel(),
             ),
             const SizedBox(height: 12),
             SegmentedButton<ModelPullSource>(
@@ -448,6 +471,12 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
             const SizedBox(height: 8),
             ...models.map((model) {
               final tooHeavy = model.minRamGb > deviceRamGb + 1;
+              final existsOnDisk =
+                  model.localPath != null &&
+                  model.localPath!.isNotEmpty &&
+                  File(model.localPath!).existsSync();
+              final isLoadedActive =
+                  model.isActive && existsOnDisk && runtimeStatus.modelLoaded;
               return Card(
                 margin: const EdgeInsets.only(bottom: 10),
                 child: Padding(
@@ -477,8 +506,18 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
                           if (model.isActive) ...[
                             const SizedBox(width: 6),
                             Chip(
-                              label: const Text('Active'),
-                              backgroundColor: scheme.primaryContainer,
+                              label: Text(
+                                !existsOnDisk
+                                    ? 'File Missing'
+                                    : isLoadedActive
+                                    ? 'Active • Loaded'
+                                    : 'Selected (Unloaded)',
+                              ),
+                              backgroundColor: !existsOnDisk
+                                  ? scheme.errorContainer
+                                  : isLoadedActive
+                                  ? scheme.primaryContainer
+                                  : scheme.secondaryContainer,
                               visualDensity: VisualDensity.compact,
                             ),
                           ],
@@ -542,23 +581,33 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
                         const SizedBox(height: 10),
                         Row(
                           children: [
-                            if (model.isDownloaded) ...[
-                              FilledButton.tonalIcon(
-                                onPressed: model.isActive
-                                    ? null
-                                    : () => ref
-                                        .read(modelsProvider.notifier)
-                                        .activateModel(model),
-                                icon: FaIcon(
-                                  model.isActive
-                                      ? FontAwesomeIcons.circleCheck
-                                      : FontAwesomeIcons.bolt,
-                                  size: 13,
+                            if (model.isDownloaded && existsOnDisk) ...[
+                              if (isLoadedActive)
+                                OutlinedButton.icon(
+                                  onPressed: () => ref
+                                      .read(modelsProvider.notifier)
+                                      .unloadActiveModel(),
+                                  icon: const FaIcon(
+                                    FontAwesomeIcons.circleCheck,
+                                    size: 13,
+                                  ),
+                                  label: const Text('Loaded • Unload'),
+                                )
+                              else
+                                FilledButton.tonalIcon(
+                                  onPressed: () => ref
+                                      .read(modelsProvider.notifier)
+                                      .activateModel(model),
+                                  icon: const FaIcon(
+                                    FontAwesomeIcons.bolt,
+                                    size: 13,
+                                  ),
+                                  label: Text(
+                                    model.isActive
+                                        ? 'Load into RAM'
+                                        : 'Use Model',
+                                  ),
                                 ),
-                                label: Text(
-                                  model.isActive ? 'Loaded' : 'Use Model',
-                                ),
-                              ),
                               const SizedBox(width: 8),
                               IconButton(
                                 tooltip: 'Delete local model file',
@@ -589,7 +638,9 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
                                   FontAwesomeIcons.download,
                                   size: 13,
                                 ),
-                                label: const Text('Pull & Use'),
+                                label: Text(
+                                  model.isDownloaded ? 'Re-pull' : 'Pull & Use',
+                                ),
                               ),
                             if (!model.isVerified) ...[
                               const SizedBox(width: 8),
@@ -705,5 +756,127 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
       }
     }
     await ref.read(modelsProvider.notifier).startDownload(model);
+  }
+}
+
+class _LocalModelStatusCard extends StatelessWidget {
+  const _LocalModelStatusCard({
+    required this.status,
+    required this.activeModel,
+    required this.onCheck,
+    required this.onLoad,
+    required this.onUnload,
+  });
+
+  final ModelRuntimeStatus status;
+  final LocalModelInfo? activeModel;
+  final VoidCallback onCheck;
+  final VoidCallback? onLoad;
+  final VoidCallback onUnload;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isLoaded = status.modelLoaded && status.fileExistsOnDisk;
+    final hasFileUnloaded =
+        activeModel != null && status.fileExistsOnDisk && !status.modelLoaded;
+    final isMissing = activeModel != null && !status.fileExistsOnDisk;
+
+    final badgeColor = isLoaded
+        ? Colors.green
+        : isMissing
+        ? scheme.error
+        : hasFileUnloaded
+        ? Colors.amber
+        : scheme.outline;
+    final titleText = isLoaded
+        ? 'Local Model Active & Loaded'
+        : isMissing
+        ? 'Active Model File Missing'
+        : hasFileUnloaded
+        ? 'Downloaded, Not Loaded in RAM'
+        : status.downloadedCount > 0
+        ? '${status.downloadedCount} Model(s) Downloaded (None Active)'
+        : 'No Local Model Downloaded';
+
+    final sizeMb = status.fileSizeBytes != null
+        ? ' • ${(status.fileSizeBytes! / (1024 * 1024)).toStringAsFixed(0)} MB on disk'
+        : '';
+    final engineText = status.nativeAvailable ? 'Engine Ready' : 'Engine Off';
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: badgeColor.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: badgeColor,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  titleText,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: status.checking ? null : onCheck,
+                icon: status.checking
+                    ? const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const FaIcon(FontAwesomeIcons.arrowsRotate, size: 12),
+                label: const Text('Check'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '${status.statusMessage}$sizeMb • $engineText',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          if (hasFileUnloaded || isLoaded) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (hasFileUnloaded && onLoad != null)
+                  FilledButton.tonalIcon(
+                    onPressed: onLoad,
+                    icon: const FaIcon(FontAwesomeIcons.bolt, size: 12),
+                    label: const Text('Load Now'),
+                  ),
+                if (isLoaded)
+                  OutlinedButton.icon(
+                    onPressed: onUnload,
+                    icon: const FaIcon(FontAwesomeIcons.powerOff, size: 12),
+                    label: const Text('Unload RAM'),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }

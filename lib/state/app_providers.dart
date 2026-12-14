@@ -246,6 +246,128 @@ class IntegrationsController extends Notifier<IntegrationsState> {
   }
 }
 
+class ModelRuntimeStatus {
+  const ModelRuntimeStatus({
+    this.checking = false,
+    this.nativeAvailable = false,
+    this.modelLoaded = false,
+    this.fileExistsOnDisk = false,
+    this.downloadedCount = 0,
+    this.fileSizeBytes,
+    this.activeModelName,
+    this.statusMessage = 'Checking local model status…',
+  });
+
+  final bool checking;
+  final bool nativeAvailable;
+  final bool modelLoaded;
+  final bool fileExistsOnDisk;
+  final int downloadedCount;
+  final int? fileSizeBytes;
+  final String? activeModelName;
+  final String statusMessage;
+
+  ModelRuntimeStatus copyWith({
+    bool? checking,
+    bool? nativeAvailable,
+    bool? modelLoaded,
+    bool? fileExistsOnDisk,
+    int? downloadedCount,
+    int? fileSizeBytes,
+    bool clearFileSize = false,
+    String? activeModelName,
+    bool clearActiveName = false,
+    String? statusMessage,
+  }) {
+    return ModelRuntimeStatus(
+      checking: checking ?? this.checking,
+      nativeAvailable: nativeAvailable ?? this.nativeAvailable,
+      modelLoaded: modelLoaded ?? this.modelLoaded,
+      fileExistsOnDisk: fileExistsOnDisk ?? this.fileExistsOnDisk,
+      downloadedCount: downloadedCount ?? this.downloadedCount,
+      fileSizeBytes: clearFileSize ? null : (fileSizeBytes ?? this.fileSizeBytes),
+      activeModelName: clearActiveName
+          ? null
+          : (activeModelName ?? this.activeModelName),
+      statusMessage: statusMessage ?? this.statusMessage,
+    );
+  }
+}
+
+final modelRuntimeStatusProvider =
+    NotifierProvider<ModelRuntimeController, ModelRuntimeStatus>(
+      ModelRuntimeController.new,
+    );
+
+class ModelRuntimeController extends Notifier<ModelRuntimeStatus> {
+  @override
+  ModelRuntimeStatus build() {
+    Future<void>.microtask(refresh);
+    return const ModelRuntimeStatus();
+  }
+
+  Future<void> refresh() async {
+    state = state.copyWith(checking: true);
+    final models = ref.read(modelsProvider);
+    final downloaded = models.where((m) {
+      final path = m.localPath;
+      if (path == null || path.isEmpty) return false;
+      try {
+        return File(path).existsSync();
+      } catch (_) {
+        return false;
+      }
+    }).toList();
+    final active = models.where((m) => m.isActive && m.isDownloaded).firstOrNull;
+
+    var fileExists = false;
+    int? fileBytes;
+    if (active?.localPath != null && active!.localPath!.isNotEmpty) {
+      try {
+        final f = File(active.localPath!);
+        fileExists = f.existsSync();
+        if (fileExists) {
+          fileBytes = f.lengthSync();
+        }
+      } catch (_) {}
+    }
+
+    final status = await NativeBridge.instance.getServiceStatus();
+    final nativeAvailable = status?['nativeAvailable'] == true;
+    final modelLoaded = status?['modelLoaded'] == true;
+
+    final String message;
+    if (downloaded.isEmpty && active == null) {
+      message = 'No local model downloaded yet.';
+    } else if (active == null) {
+      message =
+          '${downloaded.length} model(s) downloaded on device. Tap Use Model to load one.';
+    } else if (!fileExists) {
+      message =
+          '${active.displayName} is selected, but its .gguf file is missing on disk.';
+    } else if (!nativeAvailable) {
+      message =
+          '${active.displayName} is on disk, but the native llama.cpp engine is unavailable.';
+    } else if (modelLoaded) {
+      message = '${active.displayName} is loaded in RAM & ready offline.';
+    } else {
+      message =
+          '${active.displayName} is downloaded & selected, but not loaded in RAM yet.';
+    }
+
+    state = ModelRuntimeStatus(
+      checking: false,
+      nativeAvailable: nativeAvailable,
+      modelLoaded: modelLoaded,
+      fileExistsOnDisk: fileExists,
+      downloadedCount: downloaded.length,
+      fileSizeBytes: fileBytes,
+      activeModelName: active?.displayName,
+      statusMessage: message,
+    );
+  }
+}
+
 final modelsProvider = NotifierProvider<ModelsController, List<LocalModelInfo>>(
   ModelsController.new,
 );
@@ -276,6 +398,8 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
             onTimeout: () => ref.read(deviceProfileProvider),
           );
       await ensureLoaded(active);
+    } else {
+      await ref.read(modelRuntimeStatusProvider.notifier).refresh();
     }
   }
 
@@ -284,6 +408,7 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
   Future<({bool ok, String message})> ensureLoaded(LocalModelInfo model) async {
     final path = model.localPath;
     if (path == null || path.isEmpty || !File(path).existsSync()) {
+      await ref.read(modelRuntimeStatusProvider.notifier).refresh();
       return (
         ok: false,
         message:
@@ -293,6 +418,7 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
 
     final status = await NativeBridge.instance.getServiceStatus();
     if (status?['nativeAvailable'] != true) {
+      await ref.read(modelRuntimeStatusProvider.notifier).refresh();
       return (
         ok: false,
         message:
@@ -300,6 +426,7 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
       );
     }
     if (status?['modelLoaded'] == true) {
+      await ref.read(modelRuntimeStatusProvider.notifier).refresh();
       return (ok: true, message: '${model.displayName} ready');
     }
 
@@ -310,6 +437,7 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
       nThreads: profile.recommendedThreads,
       isLowRam4Gb: profile.tier == DeviceRamTier.low4Gb,
     );
+    await ref.read(modelRuntimeStatusProvider.notifier).refresh();
     return (ok: res.loaded, message: res.message);
   }
 
@@ -372,12 +500,21 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
     }
     await AppDatabase.instance.deleteModelRecord(model.id);
     await reloadFromDb();
+    await ref.read(modelRuntimeStatusProvider.notifier).refresh();
     ref
         .read(toastProvider.notifier)
         .show(
           'Removed ${model.displayName} from device',
           kind: NimoToastKind.info,
         );
+  }
+
+  Future<void> unloadActiveModel() async {
+    await NativeBridge.instance.unloadModel();
+    await ref.read(modelRuntimeStatusProvider.notifier).refresh();
+    ref
+        .read(toastProvider.notifier)
+        .show('Unloaded model from RAM', kind: NimoToastKind.info);
   }
 
   Future<void> pause(String modelId) =>
@@ -413,6 +550,7 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
       nThreads: profile.recommendedThreads,
       isLowRam4Gb: profile.tier == DeviceRamTier.low4Gb,
     );
+    await ref.read(modelRuntimeStatusProvider.notifier).refresh();
     ref
         .read(toastProvider.notifier)
         .show(
