@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -255,68 +256,217 @@ class ProjectWorkspace {
     return project;
   }
 
+  List<String> mvcSubdirectoriesFor(Project project) {
+    return switch (project.type) {
+      ProjectType.flutter => const [
+        'lib/models',
+        'lib/views',
+        'lib/controllers',
+        'lib/widgets',
+        'test',
+      ],
+      ProjectType.androidNative => const [
+        'app/src/main/java/com/nimo/app/model',
+        'app/src/main/java/com/nimo/app/view',
+        'app/src/main/java/com/nimo/app/controller',
+        'app/src/main/res',
+      ],
+      ProjectType.web when project.framework == 'react' || project.framework == 'next' => const [
+        'src/models',
+        'src/views',
+        'src/controllers',
+        'src/components',
+        'src/styles',
+      ],
+      ProjectType.web => const [
+        'css',
+        'js/models',
+        'js/views',
+        'js/controllers',
+        'components',
+      ],
+      ProjectType.chatOnly => const [],
+    };
+  }
+
+  /// Creates the project root + MVC directory skeleton locally and initializes
+  /// `Documents/NimoAI/<NimoAI_Name>` upfront before code files arrive.
+  Future<String> prepareProjectScaffoldDirectory(
+    Project project, {
+    List<Project> allProjects = const [],
+  }) async {
+    final folderName = documentsFolderNameFor(project, allProjects: allProjects);
+    if (project.rootPath.isNotEmpty) {
+      final rootDir = Directory(project.rootPath);
+      if (!rootDir.existsSync()) {
+        await rootDir.create(recursive: true);
+      }
+      for (final sub in mvcSubdirectoriesFor(project)) {
+        final subDir = Directory(p.join(project.rootPath, sub));
+        if (!subDir.existsSync()) {
+          await subDir.create(recursive: true);
+        }
+      }
+      // Ensure at least a stub README exists so Android MediaStore creates
+      // Documents/NimoAI/NimoAI_<Name>/ upfront before generated code streams.
+      final readmeFile = File(p.join(project.rootPath, 'README.md'));
+      if (!readmeFile.existsSync()) {
+        final stub =
+            '# ${project.name}\n\nBuilding MVC structure in `Documents/NimoAI/$folderName`...\n';
+        await readmeFile.writeAsString(stub);
+        await syncProjectToDocuments(
+          project: project,
+          files: {'README.md': stub},
+          allProjects: allProjects,
+        );
+      }
+    }
+    return folderName;
+  }
+
   Future<String> exportProjectZip({
     required Project project,
     bool includeOfflineIcons = true,
+    List<Project> allProjects = const [],
+    Map<String, String>? filesOverride,
   }) async {
+    final folderName = documentsFolderNameFor(project, allProjects: allProjects);
     final archive = Archive();
-    final rootDir = Directory(project.rootPath);
-    if (rootDir.existsSync()) {
-      await for (final entity in rootDir.list(
-        recursive: true,
-        followLinks: false,
-      )) {
-        if (entity is File) {
-          final rel = p
-              .relative(entity.path, from: project.rootPath)
-              .replaceAll('\\', '/');
-          final bytes = await entity.readAsBytes();
-          archive.addFile(ArchiveFile(rel, bytes.length, bytes));
+    final addedPaths = <String>{};
+
+    if (filesOverride != null && filesOverride.isNotEmpty) {
+      for (final entry in filesOverride.entries) {
+        final rel = entry.key.replaceAll('\\', '/').replaceFirst(RegExp(r'^/+'), '');
+        if (rel.isEmpty || rel.contains('..')) continue;
+        final archivedPath = '$folderName/$rel';
+        final bytes = Uint8List.fromList(utf8.encode(entry.value));
+        archive.addFile(ArchiveFile(archivedPath, bytes.length, bytes));
+        addedPaths.add(rel);
+      }
+    } else {
+      final rootDir = Directory(project.rootPath);
+      if (rootDir.existsSync()) {
+        await for (final entity in rootDir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File) {
+            final rel = p
+                .relative(entity.path, from: project.rootPath)
+                .replaceAll('\\', '/');
+            final bytes = await entity.readAsBytes();
+            archive.addFile(ArchiveFile('$folderName/$rel', bytes.length, bytes));
+            addedPaths.add(rel);
+          }
         }
       }
     }
 
-    if (includeOfflineIcons && project.type == ProjectType.web) {
+    if (includeOfflineIcons &&
+        project.type == ProjectType.web &&
+        !addedPaths.contains('vendor/lucide-icons.js')) {
       try {
         final vendorData = await rootBundle.load(
           'assets/vendor/lucide-icons.js',
         );
         final bytes = vendorData.buffer.asUint8List();
         archive.addFile(
-          ArchiveFile('vendor/lucide-icons.js', bytes.length, bytes),
+          ArchiveFile('$folderName/vendor/lucide-icons.js', bytes.length, bytes),
         );
       } catch (_) {}
     }
 
     final zipBytes = ZipEncoder().encode(archive);
     final exportsPath = await exportsDirPath();
-    final safeName = project.name.toLowerCase().replaceAll(
-      RegExp(r'[^a-z0-9]+'),
-      '_',
-    );
-    final outPath = p.join(
-      exportsPath,
-      '${safeName}_${project.id.substring(0, 6)}.zip',
-    );
+    final outPath = p.join(exportsPath, '$folderName.zip');
     await File(outPath).writeAsBytes(zipBytes);
     return outPath;
   }
 
-  String documentsFolderNameFor(Project project) {
-    final safeName = project.name
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
-        .replaceAll(RegExp(r'^_+|_+$'), '');
-    final prefix = safeName.isEmpty ? 'nimo_app' : safeName;
-    return '${prefix}_${project.id.substring(0, 6)}';
+  Future<({String zipPath, String fileName, bool savedToDownloads, String publicLocation})>
+  downloadProjectZip({
+    required Project project,
+    List<Project> allProjects = const [],
+    Map<String, String>? filesOverride,
+  }) async {
+    final folderName = documentsFolderNameFor(project, allProjects: allProjects);
+    final fileName = '$folderName.zip';
+    final zipPath = await exportProjectZip(
+      project: project,
+      allProjects: allProjects,
+      filesOverride: filesOverride,
+    );
+    var saved = false;
+    var location = zipPath;
+    if (Platform.isAndroid) {
+      final res = await NativeBridge.instance.saveFileToDownloads(
+        sourcePath: zipPath,
+        fileName: fileName,
+      );
+      saved = res.ok;
+      if (res.ok) {
+        location = res.location;
+      }
+    }
+    return (
+      zipPath: zipPath,
+      fileName: fileName,
+      savedToDownloads: saved,
+      publicLocation: location,
+    );
+  }
+
+  static String _baseFolderNameForTitle(String rawTitle) {
+    final tokens = rawTitle
+        .split(RegExp(r'[^A-Za-z0-9]+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    const skipWords = {'build', 'create', 'make', 'generate', 'a', 'an', 'the'};
+    final filtered = tokens
+        .where((w) => !skipWords.contains(w.toLowerCase()))
+        .toList();
+    final effective = filtered.isNotEmpty ? filtered : tokens;
+    if (effective.length > 1 && effective.last.toLowerCase() == 'app') {
+      effective.removeLast();
+    }
+    if (effective.isEmpty) return 'NimoAI_App';
+    final pascal = effective
+        .take(4)
+        .map((w) => w.length == 1
+            ? w.toUpperCase()
+            : '${w[0].toUpperCase()}${w.substring(1)}')
+        .join();
+    final clipped = pascal.length > 28 ? pascal.substring(0, 28) : pascal;
+    return 'NimoAI_$clipped';
+  }
+
+  String documentsFolderNameFor(
+    Project project, {
+    List<Project> allProjects = const [],
+  }) {
+    final base = _baseFolderNameForTitle(project.name);
+    if (allProjects.isEmpty) return base;
+    final sameNamed = allProjects
+        .where(
+          (p) =>
+              p.type != ProjectType.chatOnly &&
+              _baseFolderNameForTitle(p.name) == base,
+        )
+        .toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    if (sameNamed.length <= 1) return base;
+    final idx = sameNamed.indexWhere((p) => p.id == project.id);
+    if (idx <= 0) return base;
+    return '${base}_${idx + 1}';
   }
 
   Future<({bool ok, String path, int writtenCount})> syncProjectToDocuments({
     required Project project,
     required Map<String, String> files,
+    List<Project> allProjects = const [],
   }) async {
     return NativeBridge.instance.syncProjectFilesToDocuments(
-      projectFolder: documentsFolderNameFor(project),
+      projectFolder: documentsFolderNameFor(project, allProjects: allProjects),
       files: files,
     );
   }

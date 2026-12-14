@@ -504,6 +504,11 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                             ref.read(workspaceProvider.notifier).selectTab(2),
                         onOpenCode: () =>
                             ref.read(workspaceProvider.notifier).selectTab(1),
+                        onDownloadZip: msg.writtenFiles.isNotEmpty
+                            ? () => ref
+                                  .read(workspaceProvider.notifier)
+                                  .downloadActiveProjectZip()
+                            : null,
                         onOpenInBuilder: canOpenInBuilder
                             ? () => _openPromptInBuilder(prevUserPrompt)
                             : null,
@@ -994,6 +999,7 @@ class _MessageBubble extends StatelessWidget {
     required this.completedFiles,
     required this.onOpenPreview,
     required this.onOpenCode,
+    this.onDownloadZip,
     this.onOpenInBuilder,
     required this.onFollowUpTap,
     required this.onCopy,
@@ -1010,6 +1016,7 @@ class _MessageBubble extends StatelessWidget {
   final List<String> completedFiles;
   final VoidCallback onOpenPreview;
   final VoidCallback onOpenCode;
+  final VoidCallback? onDownloadZip;
   final VoidCallback? onOpenInBuilder;
   final ValueChanged<String> onFollowUpTap;
   final VoidCallback onCopy;
@@ -1090,6 +1097,9 @@ class _MessageBubble extends StatelessWidget {
                   onOpenPreview: onOpenPreview,
                   onOpenCode: message.writtenFiles.isNotEmpty
                       ? onOpenCode
+                      : null,
+                  onDownloadZip: message.writtenFiles.isNotEmpty
+                      ? onDownloadZip
                       : null,
                 ),
               if (!isStreamingLast &&

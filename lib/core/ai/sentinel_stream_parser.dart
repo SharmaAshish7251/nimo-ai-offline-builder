@@ -331,12 +331,30 @@ class SentinelStreamParser {
         return 'index.html';
       case 'css':
         return switch (framework) {
-          'react' => 'src/styles.css',
+          'react' => 'src/styles/styles.css',
           'next' => 'app/globals.css',
-          _ => 'style.css',
+          _ => existing.containsKey('css/style.css')
+              ? 'css/components.css'
+              : 'css/style.css',
         };
       case 'javascript' || 'js':
-        return 'app.js';
+        if (framework == 'react' || framework == 'next') {
+          return 'src/app.js';
+        }
+        final lowerBody = body.toLowerCase();
+        if (lowerBody.contains('localstorage') &&
+            !existing.containsKey('js/models/appModel.js')) {
+          return 'js/models/appModel.js';
+        }
+        if ((lowerBody.contains('class ') && lowerBody.contains('view')) &&
+            !existing.containsKey('js/views/appView.js')) {
+          return 'js/views/appView.js';
+        }
+        if ((lowerBody.contains('class ') && lowerBody.contains('controller')) &&
+            !existing.containsKey('js/controllers/appController.js')) {
+          return 'js/controllers/appController.js';
+        }
+        return 'js/app.js';
       case 'jsx':
         return framework == 'react' ? 'src/App.jsx' : 'app/page.jsx';
       case 'tsx' || 'typescript' || 'ts':

@@ -183,8 +183,8 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
             ),
             _ExportActionCard(
               icon: FontAwesomeIcons.fileZipper,
-              title: 'Source Code (ZIP)',
-              subtitle: 'Includes offline /vendor/lucide-icons.js assets',
+              title: 'Compress & Download ZIP',
+              subtitle: 'Packs MVC folder to Downloads & Share',
               onTap: _busy ? null : () => _exportZip(project),
             ),
             const SizedBox(height: 16),
@@ -410,8 +410,11 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
       _busy = true;
       _statusText = 'Compressing source ZIP…';
     });
-    final zipPath = await ProjectWorkspace.instance.exportProjectZip(
+    final ws = ref.read(workspaceProvider);
+    final res = await ProjectWorkspace.instance.downloadProjectZip(
       project: project,
+      allProjects: ws.projects,
+      filesOverride: ws.files.isNotEmpty ? ws.files : null,
     );
     await ref
         .read(buildsProvider.notifier)
@@ -423,8 +426,8 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
             format: BuildTargetFormat.zip,
             pathUsed: 'zip',
             status: 'success',
-            outputPathOrUrl: zipPath,
-            logSummary: 'Exported ZIP with offline assets',
+            outputPathOrUrl: res.publicLocation,
+            logSummary: 'Compressed MVC project into ${res.fileName}',
             createdAt: DateTime.now(),
           ),
         );
@@ -435,12 +438,17 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
     });
     await showCelebrationPopup(
       context: context,
-      title: 'Source ZIP Ready!',
-      subtitle: 'Includes all project files and offline assets.',
-      copyableValue: zipPath,
+      title: res.savedToDownloads ? 'Saved to Downloads!' : 'Source ZIP Ready!',
+      subtitle: res.savedToDownloads
+          ? '${res.fileName} saved to Downloads with MVC folders & offline assets.'
+          : 'Includes all MVC folders and offline assets.',
+      copyableValue: res.publicLocation,
       primaryLabel: 'Share ZIP',
       onPrimary: () => SharePlus.instance.share(
-        ShareParams(files: [XFile(zipPath)], text: '${project.name} Source'),
+        ShareParams(
+          files: [XFile(res.zipPath)],
+          text: '${project.name} Source (${res.fileName})',
+        ),
       ),
     );
   }

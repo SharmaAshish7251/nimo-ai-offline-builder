@@ -101,7 +101,8 @@ class _PreviewTabState extends ConsumerState<PreviewTab> {
 
     // Trigger reload when project files update (unless 4 GB streaming is active)
     final canReload =
-        !(profile.tier == DeviceRamTier.low4Gb && ws.isGenerating);
+        !(profile.tier == DeviceRamTier.low4Gb &&
+            ws.isGeneratingInCurrentProject);
     if (canReload &&
         _webController != null &&
         _lastLoadedVersion != ws.previewVersion) {

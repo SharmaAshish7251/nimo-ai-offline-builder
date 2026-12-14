@@ -126,6 +126,20 @@ class _CodeTabState extends ConsumerState<CodeTab> {
               ),
               const Spacer(),
               IconButton(
+                tooltip: 'Search files',
+                icon: const FaIcon(FontAwesomeIcons.magnifyingGlass, size: 14),
+                onPressed: () => _openCodeSearchSheet(context, ws),
+              ),
+              IconButton(
+                tooltip: 'Download ZIP',
+                icon: const FaIcon(FontAwesomeIcons.fileZipper, size: 14),
+                onPressed: isLockedByStream
+                    ? null
+                    : () => ref
+                          .read(workspaceProvider.notifier)
+                          .downloadActiveProjectZip(),
+              ),
+              IconButton(
                 tooltip: 'Copy file',
                 icon: const FaIcon(FontAwesomeIcons.copy, size: 15),
                 onPressed: () {
@@ -439,6 +453,119 @@ class _CodeTabState extends ConsumerState<CodeTab> {
     );
   }
 
+  Future<void> _openCodeSearchSheet(
+    BuildContext context,
+    WorkspaceState ws,
+  ) async {
+    var query = '';
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final q = query.trim().toLowerCase();
+            final matches = <({String path, int lineNumber, String preview})>[];
+            if (q.isNotEmpty) {
+              final sortedPaths = ws.files.keys.toList()..sort();
+              for (final path in sortedPaths) {
+                final lines = (ws.files[path] ?? '').split('\n');
+                for (var i = 0; i < lines.length; i++) {
+                  if (lines[i].toLowerCase().contains(q) ||
+                      path.toLowerCase().contains(q)) {
+                    matches.add((
+                      path: path,
+                      lineNumber: i + 1,
+                      preview: lines[i].trim(),
+                    ));
+                    if (matches.length >= 60) break;
+                  }
+                }
+                if (matches.length >= 60) break;
+              }
+            }
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  10,
+                  16,
+                  16 + MediaQuery.of(ctx).viewInsets.bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      autofocus: true,
+                      onChanged: (v) => setModalState(() => query = v),
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search),
+                        labelText: 'Search across project files',
+                        hintText: 'Function, CSS class, variable, or file name',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 320),
+                      child: q.isEmpty
+                          ? const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(20),
+                                child: Text('Type to search code across all MVC folders.'),
+                              ),
+                            )
+                          : matches.isEmpty
+                          ? const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(20),
+                                child: Text('No matches found.'),
+                              ),
+                            )
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: matches.length,
+                              itemBuilder: (_, i) {
+                                final m = matches[i];
+                                return ListTile(
+                                  dense: true,
+                                  title: Text(
+                                    '${m.path}:${m.lineNumber}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    m.preview,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 11.5,
+                                    ),
+                                  ),
+                                  onTap: () {
+                                    ref
+                                        .read(workspaceProvider.notifier)
+                                        .setActiveFile(m.path);
+                                    Navigator.of(ctx).pop();
+                                  },
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> _promptCreateFile() async {
     final controller = TextEditingController();
     final created = await showDialog<String>(
@@ -447,7 +574,9 @@ class _CodeTabState extends ConsumerState<CodeTab> {
         title: const Text('New File'),
         content: TextField(
           controller: controller,
-          decoration: const InputDecoration(hintText: 'e.g. styles.css or app.js'),
+          decoration: const InputDecoration(
+            hintText: 'e.g. css/style.css or js/models/appModel.js',
+          ),
         ),
         actions: [
           TextButton(

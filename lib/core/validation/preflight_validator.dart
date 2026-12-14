@@ -92,6 +92,7 @@ class PreflightValidator {
           _validateHtml(entry.key, entry.value, files, issues);
         } else if (lower.endsWith('.js') || lower.endsWith('.jsx')) {
           _validateBalancedBraces(entry.key, entry.value, issues);
+          _validateJsRelativeImports(entry.key, entry.value, files, issues);
         }
       }
     } else if (projectType == ProjectType.androidNative) {
@@ -152,26 +153,32 @@ class PreflightValidator {
     }
 
     // Check local src/href references exist (skip /vendor/ offline assets & data:/http:)
-    final refRegex = RegExp(r'(?:src|href)="([^"]+)"');
+    final refRegex = RegExp(r'''(?:src|href)\s*=\s*["']([^"']+)["']''');
     for (final match in refRegex.allMatches(html)) {
-      final ref = match.group(1)!;
-      if (ref.startsWith('http://') ||
-          ref.startsWith('https://') ||
-          ref.startsWith('data:') ||
-          ref.startsWith('#') ||
-          ref.startsWith('/vendor/')) {
-        if (ref.startsWith('https://') || ref.startsWith('http://')) {
+      final rawRef = match.group(1)!.trim();
+      if (rawRef.startsWith('http://') ||
+          rawRef.startsWith('https://') ||
+          rawRef.startsWith('data:') ||
+          rawRef.startsWith('#') ||
+          rawRef.startsWith('/vendor/')) {
+        if (rawRef.startsWith('https://') || rawRef.startsWith('http://')) {
           issues.add(
             ValidationIssue(
               filePath: path,
-              message: 'External CDN link "$ref" is blocked offline.',
+              message: 'External CDN link "$rawRef" is blocked offline.',
               isError: false,
             ),
           );
         }
         continue;
       }
-      final cleanRef = ref.startsWith('./') ? ref.substring(2) : ref;
+      var cleanRef = rawRef.split('?').first.split('#').first.trim();
+      while (cleanRef.startsWith('./') || cleanRef.startsWith('/')) {
+        cleanRef = cleanRef.startsWith('./')
+            ? cleanRef.substring(2)
+            : cleanRef.substring(1);
+      }
+      if (cleanRef.isEmpty) continue;
       if (!allFiles.containsKey(cleanRef)) {
         issues.add(
           ValidationIssue(
@@ -232,6 +239,46 @@ class PreflightValidator {
           message: 'Unbalanced braces ("{" vs "}") in $path.',
         ),
       );
+    }
+  }
+
+  static void _validateJsRelativeImports(
+    String path,
+    String code,
+    Map<String, String> allFiles,
+    List<ValidationIssue> issues,
+  ) {
+    final importRe = RegExp(
+      r'''import\s+(?:[\s\S]*?\s+from\s+)?["'](\.\.?/[^"']+)["']''',
+    );
+    final normPath = path.replaceAll('\\', '/');
+    final slash = normPath.lastIndexOf('/');
+    final baseSegments = slash > 0
+        ? normPath.substring(0, slash).split('/')
+        : <String>[];
+
+    for (final m in importRe.allMatches(code)) {
+      final rel = m.group(1)!.split('?').first.split('#').first;
+      final stack = List<String>.from(baseSegments);
+      for (final seg in rel.split('/')) {
+        if (seg.isEmpty || seg == '.') continue;
+        if (seg == '..') {
+          if (stack.isNotEmpty) stack.removeLast();
+        } else {
+          stack.add(seg);
+        }
+      }
+      final resolved = stack.join('/');
+      if (!allFiles.containsKey(resolved) &&
+          !allFiles.containsKey('$resolved.js') &&
+          !allFiles.containsKey('$resolved.jsx')) {
+        issues.add(
+          ValidationIssue(
+            filePath: path,
+            message: 'Missing JS module import "$rel" (resolved: $resolved).',
+          ),
+        );
+      }
     }
   }
 

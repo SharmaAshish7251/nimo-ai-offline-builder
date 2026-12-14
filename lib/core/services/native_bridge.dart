@@ -184,6 +184,34 @@ class NativeBridge {
     }
   }
 
+  Future<({bool ok, String location, String? error})> saveFileToDownloads({
+    required String sourcePath,
+    required String fileName,
+    String mimeType = 'application/zip',
+  }) async {
+    try {
+      final res = await _method.invokeMapMethod<String, dynamic>(
+        'saveFileToDownloads',
+        {
+          'sourcePath': sourcePath,
+          'fileName': fileName,
+          'mimeType': mimeType,
+        },
+      );
+      return (
+        ok: res?['ok'] == true,
+        location: (res?['location'] as String?) ?? 'Downloads/$fileName',
+        error: res?['error'] as String?,
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        location: 'Downloads/$fileName',
+        error: e.toString(),
+      );
+    }
+  }
+
   Future<DeviceProfile> runSilentBenchmark() async {
     try {
       final res = await _method.invokeMapMethod<String, dynamic>(

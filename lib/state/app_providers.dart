@@ -1545,6 +1545,52 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         );
   }
 
+  Future<
+    ({
+      String zipPath,
+      String fileName,
+      bool savedToDownloads,
+      String publicLocation,
+    })?
+  >
+  downloadActiveProjectZip() async {
+    final project = state.activeProject;
+    if (project == null || state.files.isEmpty) {
+      ref.read(toastProvider.notifier).show(
+        'No generated project files to compress yet.',
+        kind: NimoToastKind.info,
+      );
+      return null;
+    }
+    final res = await ProjectWorkspace.instance.downloadProjectZip(
+      project: project,
+      allProjects: state.projects,
+      filesOverride: state.files,
+    );
+    await ref
+        .read(buildsProvider.notifier)
+        .recordBuild(
+          BuildRecord(
+            id: _uuid.v4(),
+            projectId: project.id,
+            projectName: project.name,
+            format: BuildTargetFormat.zip,
+            pathUsed: 'zip',
+            status: 'success',
+            outputPathOrUrl: res.publicLocation,
+            logSummary: 'Compressed MVC project into ${res.fileName}',
+            createdAt: DateTime.now(),
+          ),
+        );
+    ref.read(toastProvider.notifier).show(
+      res.savedToDownloads
+          ? 'Saved ${res.fileName} to Downloads'
+          : 'Compressed ${res.fileName}',
+      kind: NimoToastKind.success,
+    );
+    return res;
+  }
+
   Future<void> sendPrompt(
     String rawPrompt, {
     AssistantMode? overrideMode,
@@ -1618,6 +1664,13 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     }
 
     final conversationId = project!.id;
+    final allProjectsBeforeBuild = await AppDatabase.instance.listProjects();
+    if (isBuilder) {
+      await ProjectWorkspace.instance.prepareProjectScaffoldDirectory(
+        project,
+        allProjects: allProjectsBeforeBuild,
+      );
+    }
     final memState = ref.read(memoryProvider);
     var memories = const <MemoryFact>[];
     if (memState.enabled) {
@@ -2153,6 +2206,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         await ProjectWorkspace.instance.syncProjectToDocuments(
           project: project,
           files: workingFiles,
+          allProjects: state.projects,
         );
 
         // Run fast pre-flight static check
@@ -2165,6 +2219,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
         final docsSubfolder = ProjectWorkspace.instance.documentsFolderNameFor(
           project,
+          allProjects: state.projects,
         );
         final finalMessages = sourceMessages.map((m) {
           if (m.id != msgId) return m;
@@ -2338,11 +2393,11 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     if (files.isEmpty) return null;
     if (current != null && files.containsKey(current)) return current;
     final candidates = switch (framework) {
-      'flutter' => ['lib/main.dart', 'lib/app.dart', 'pubspec.yaml'],
+      'flutter' => ['lib/main.dart', 'lib/app.dart', 'lib/views/home_view.dart', 'pubspec.yaml'],
       'react' => ['src/App.jsx', 'src/App.tsx', 'index.html', 'package.json'],
       'next' => ['app/page.tsx', 'app/page.jsx', 'package.json'],
       'kotlin' => ['app/src/main/java/com/nimo/app/MainActivity.kt'],
-      _ => ['index.html', 'style.css', 'styles.css', 'app.js'],
+      _ => ['index.html', 'css/style.css', 'js/app.js', 'style.css', 'styles.css', 'app.js'],
     };
     for (final path in candidates) {
       if (files.containsKey(path)) return path;

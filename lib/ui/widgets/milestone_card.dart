@@ -20,12 +20,14 @@ class LiveMilestoneCard extends StatelessWidget {
     required this.isComplete,
     required this.onOpenPreview,
     this.onOpenCode,
+    this.onDownloadZip,
   });
 
   final List<MilestoneStep> steps;
   final bool isComplete;
   final VoidCallback onOpenPreview;
   final VoidCallback? onOpenCode;
+  final VoidCallback? onDownloadZip;
 
   @override
   Widget build(BuildContext context) {
@@ -107,6 +109,14 @@ class LiveMilestoneCard extends StatelessWidget {
                     onPressed: onOpenCode,
                     icon: const FaIcon(FontAwesomeIcons.code, size: 13),
                     label: const Text('Code'),
+                  ),
+                ],
+                if (onDownloadZip != null) ...[
+                  const SizedBox(width: 6),
+                  IconButton.outlined(
+                    tooltip: 'Compress & Download ZIP',
+                    onPressed: onDownloadZip,
+                    icon: const FaIcon(FontAwesomeIcons.fileZipper, size: 14),
                   ),
                 ],
               ],

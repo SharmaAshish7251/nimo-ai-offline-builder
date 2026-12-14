@@ -120,20 +120,31 @@ class PromptBuilder {
       ProjectType.androidNative =>
         'Target native Android (Kotlin/XML/Compose). Only import from offline Maven allowlist: [$allowlist].',
       ProjectType.flutter =>
-        'Target Flutter/Dart with package name "$packageSlug". Create a complete, professional Flutter folder structure:\n'
+        'Target Flutter/Dart with package name "$packageSlug". Follow a clean MVC + modular folder structure:\n'
         '- pubspec.yaml (with name: $packageSlug, environment sdk, flutter dependency, cupertino_icons, and all used packages)\n'
         '- analysis_options.yaml\n'
         '- lib/main.dart (entry point importing package:$packageSlug/app.dart)\n'
         '- lib/app.dart (MaterialApp, theme, routes)\n'
-        '- lib/models/, lib/screens/, lib/widgets/ for clean modular separation\n'
+        '- lib/models/ (data classes & serialization)\n'
+        '- lib/views/ (screens/pages) & lib/widgets/ (reusable components)\n'
+        '- lib/controllers/ (state & business logic)\n'
         '- test/widget_test.dart\n'
-        'Always import internal files using package:$packageSlug/... (for example: import \'package:$packageSlug/screens/home_screen.dart\';) and only use packages declared in pubspec.yaml.',
+        'Always import internal files using package:$packageSlug/... (for example: import \'package:$packageSlug/views/home_view.dart\';) and only use packages declared in pubspec.yaml.',
       ProjectType.web when framework == 'react' =>
-        'Target React. Create package.json, index.html, src/main.jsx, src/App.jsx, src/styles.css, and README.md. Do not use external CDN scripts.',
+        'Target React with MVC/modular folders: package.json, index.html, src/main.jsx, src/App.jsx, src/styles/styles.css, src/models/, src/views/, src/controllers/, src/components/, and README.md. Do not use external CDN scripts.',
       ProjectType.web when framework == 'next' =>
-        'Target Next.js. Create package.json, app/layout.tsx, app/page.tsx, app/globals.css, tsconfig.json, next.config.mjs, and README.md. Do not use external CDN scripts.',
+        'Target Next.js with modular MVC folders: package.json, app/layout.tsx, app/page.tsx, app/globals.css, src/models/, src/views/, src/controllers/, src/components/, tsconfig.json, next.config.mjs, and README.md. Do not use external CDN scripts.',
       ProjectType.web =>
-        'Target a responsive offline web app using Static HTML, CSS, and JavaScript. Create index.html, style.css, app.js, and README.md. Link style.css and app.js from index.html. Never use external https:// CDN links; use /vendor/lucide-icons.js or inline SVGs for icons.',
+        'Target a responsive offline web app using Static HTML, CSS, and JavaScript arranged in clean MVC folders:\n'
+        '- index.html (root page linking css/style.css and js/app.js)\n'
+        '- css/style.css (plus css/components.css if needed)\n'
+        '- js/models/ (e.g. js/models/appModel.js for data & localStorage)\n'
+        '- js/views/ (e.g. js/views/appView.js for DOM/UI rendering)\n'
+        '- js/controllers/ (e.g. js/controllers/appController.js for events & state coordination)\n'
+        '- js/app.js (entry wiring Model, View, Controller cleanly using ES modules or defer scripts in order)\n'
+        '- components/ (optional reusable UI templates/modules if required)\n'
+        '- README.md\n'
+        'Never use external https:// CDN links; use /vendor/lucide-icons.js or inline SVGs for icons.',
       ProjectType.chatOnly => 'Do not generate project files.',
     };
 
@@ -420,6 +431,8 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
     final lowerPrompt = userInstruction.toLowerCase();
     const entrypointOrder = [
       'index.html',
+      'js/app.js',
+      'css/style.css',
       'app.js',
       'style.css',
       'lib/main.dart',

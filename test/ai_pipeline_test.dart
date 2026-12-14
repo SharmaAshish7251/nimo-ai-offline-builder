@@ -7,6 +7,7 @@ import 'package:nimo_ai/core/ai/symbol_indexer.dart';
 import 'package:nimo_ai/core/validation/autofix_guard.dart';
 import 'package:nimo_ai/core/validation/preflight_validator.dart';
 import 'package:nimo_ai/data/models/entities.dart';
+import 'package:nimo_ai/data/repositories/project_workspace.dart';
 import 'package:nimo_ai/state/app_providers.dart';
 
 void main() {
@@ -115,7 +116,21 @@ const x = 2;
       );
 
       expect(recovered['index.html'], '<html><body>Todos</body></html>');
-      expect(recovered['style.css'], 'body { color: navy; }');
+      expect(recovered['css/style.css'], 'body { color: navy; }');
+    });
+
+    test('maps unhinted JS fences to MVC js/ subfolders cleanly', () {
+      final recovered = SentinelStreamParser.recoverCodeFences(
+        '```javascript\nconst save = () => localStorage.setItem("k", "1");\n```\n'
+        '```javascript\nclass HabitView {}\n```\n'
+        '```javascript\nclass HabitController {}\n```\n'
+        '```javascript\nconsole.log("boot");\n```',
+        framework: 'html',
+      );
+      expect(recovered.containsKey('js/models/appModel.js'), isTrue);
+      expect(recovered.containsKey('js/views/appView.js'), isTrue);
+      expect(recovered.containsKey('js/controllers/appController.js'), isTrue);
+      expect(recovered.containsKey('js/app.js'), isTrue);
     });
 
     test('maps Flutter fenced files to a standard project structure', () {
@@ -444,6 +459,89 @@ const x = 2;
       final viewingNewDraft = viewingChat1.copyWith(clearActiveProject: true);
       expect(viewingNewDraft.isGeneratingInCurrentProject, isFalse);
       expect(viewingNewDraft.isGeneratingElsewhere, isTrue);
+    });
+  });
+
+  group('MVC Folder Naming, Scaffold & Preflight Imports', () {
+    test('formats clean NimoAI_<Name> folders and resolves collisions without UUID', () {
+      final tracker = Project(
+        id: '11111111-aaaa',
+        name: 'tracker app',
+        type: ProjectType.web,
+        framework: 'html',
+        packageId: 'com.nimo.t1',
+        rootPath: '',
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+      );
+      final tracker2 = Project(
+        id: '22222222-bbbb',
+        name: 'Tracker',
+        type: ProjectType.web,
+        framework: 'html',
+        packageId: 'com.nimo.t2',
+        rootPath: '',
+        createdAt: DateTime(2026, 1, 2),
+        updatedAt: DateTime(2026, 1, 2),
+      );
+      final habit = Project(
+        id: '33333333-cccc',
+        name: 'Build Habit Streak Tracker',
+        type: ProjectType.web,
+        framework: 'html',
+        packageId: 'com.nimo.h1',
+        rootPath: '',
+        createdAt: DateTime(2026, 1, 3),
+        updatedAt: DateTime(2026, 1, 3),
+      );
+
+      final all = [tracker, tracker2, habit];
+      expect(
+        ProjectWorkspace.instance.documentsFolderNameFor(tracker, allProjects: all),
+        'NimoAI_Tracker',
+      );
+      expect(
+        ProjectWorkspace.instance.documentsFolderNameFor(tracker2, allProjects: all),
+        'NimoAI_Tracker_2',
+      );
+      expect(
+        ProjectWorkspace.instance.documentsFolderNameFor(habit, allProjects: all),
+        'NimoAI_HabitStreakTracker',
+      );
+
+      expect(
+        ProjectWorkspace.instance.mvcSubdirectoriesFor(tracker),
+        containsAll(['css', 'js/models', 'js/views', 'js/controllers', 'components']),
+      );
+    });
+
+    test('PreflightValidator resolves MVC HTML refs and validates relative JS module imports', () {
+      final validIssues = PreflightValidator.validate(
+        projectType: ProjectType.web,
+        framework: 'html',
+        files: {
+          'index.html': "<link rel='stylesheet' href='/css/style.css'><script type='module' src='./js/app.js'></script>",
+          'css/style.css': 'body{}',
+          'js/models/trackerModel.js': 'export class TrackerModel {}',
+          'js/app.js': "import { TrackerModel } from './models/trackerModel.js';",
+          'README.md': '# Tracker',
+        },
+      );
+      expect(validIssues.where((i) => i.isError), isEmpty);
+
+      final brokenIssues = PreflightValidator.validate(
+        projectType: ProjectType.web,
+        framework: 'html',
+        files: {
+          'index.html': '<script type="module" src="js/app.js"></script>',
+          'js/app.js': "import { Missing } from './controllers/missingController.js';",
+          'README.md': '# Tracker',
+        },
+      );
+      expect(
+        brokenIssues.any((i) => i.message.contains('Missing JS module import')),
+        isTrue,
+      );
     });
   });
 }
