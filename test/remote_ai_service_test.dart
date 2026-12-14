@@ -262,4 +262,49 @@ void main() {
       expect(mintedKey, 'sk-or-v1-minted-key');
     });
   });
+
+  group('RemoteAiService multi-turn payloads', () {
+    test('serializes structured multi-turn roles across OpenAI, Gemini, and Anthropic', () {
+      const split = (
+        system: 'Be concise.',
+        turns: [
+          (role: 'user', content: 'Hi'),
+          (role: 'assistant', content: 'Hello!'),
+        ],
+        user: 'What did I say first?',
+      );
+
+      final openai = RemoteAiService.buildRequestPayload(
+        protocol: CustomAiProtocol.openAiCompatible,
+        modelId: 'gpt-4o-mini',
+        split: split,
+        maxTokens: 1024,
+      );
+      final oaiMsgs = openai['messages'] as List<dynamic>;
+      expect(oaiMsgs.length, 4);
+      expect((oaiMsgs[0] as Map)['role'], 'system');
+      expect((oaiMsgs[1] as Map)['role'], 'user');
+      expect((oaiMsgs[2] as Map)['role'], 'assistant');
+      expect((oaiMsgs[3] as Map)['content'], 'What did I say first?');
+
+      final gemini = RemoteAiService.buildRequestPayload(
+        protocol: CustomAiProtocol.gemini,
+        modelId: 'gemini-2.5-flash',
+        split: split,
+        maxTokens: 1024,
+      );
+      final contents = gemini['contents'] as List<dynamic>;
+      expect(contents.length, 3);
+      expect((contents[1] as Map)['role'], 'model');
+
+      final claude = RemoteAiService.buildRequestPayload(
+        protocol: CustomAiProtocol.anthropic,
+        modelId: 'claude-sonnet-4-6',
+        split: split,
+        maxTokens: 1024,
+      );
+      expect(claude['system'], 'Be concise.');
+      expect((claude['messages'] as List).length, 3);
+    });
+  });
 }

@@ -53,6 +53,9 @@ class RemoteAiService {
   final _tokenController = StreamController<InferenceTokenEvent>.broadcast();
   CancelToken? _activeCancel;
   String? _activeSessionId;
+  StreamSubscription<String>? _activeLineSub;
+  Completer<void>? _activeStreamDone;
+  bool _stopRequested = false;
 
   Stream<InferenceTokenEvent> get tokenStream => _tokenController.stream;
   bool get isStreaming => _activeCancel != null && !_activeCancel!.isCancelled;
@@ -550,8 +553,9 @@ class RemoteAiService {
     final cancelToken = CancelToken();
     _activeCancel = cancelToken;
     _activeSessionId = sessionId;
+    _stopRequested = false;
 
-    final split = PromptBuilder.splitSystemAndUser(prompt);
+    final split = PromptBuilder.splitStructuredPrompt(prompt);
     final cleanBase = normalizeBaseUrl(provider.baseUrl);
     final cleanKey = apiKey.trim();
 
@@ -561,8 +565,7 @@ class RemoteAiService {
         provider: provider,
         cleanBase: cleanBase,
         cleanKey: cleanKey,
-        systemPrompt: split.system,
-        userPrompt: split.user,
+        split: split,
         maxTokens: maxTokens,
         cancelToken: cancelToken,
       ),
@@ -571,11 +574,93 @@ class RemoteAiService {
   }
 
   void stopStream() {
+    _stopRequested = true;
     final token = _activeCancel;
     if (token != null && !token.isCancelled) {
       token.cancel('Stopped by user');
     }
     _activeCancel = null;
+    final sub = _activeLineSub;
+    _activeLineSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    final done = _activeStreamDone;
+    if (done != null && !done.isCompleted) {
+      done.complete();
+    }
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic> buildRequestPayload({
+    required CustomAiProtocol protocol,
+    required String modelId,
+    required StructuredPrompt split,
+    required int maxTokens,
+  }) {
+    final normalizedTurns = <PromptTurn>[];
+    for (final turn in [
+      ...split.turns,
+      (role: 'user', content: split.user),
+    ]) {
+      final text = turn.content.trim();
+      if (text.isEmpty) continue;
+      if (normalizedTurns.isNotEmpty && normalizedTurns.last.role == turn.role) {
+        final prev = normalizedTurns.removeLast();
+        normalizedTurns.add((role: turn.role, content: '${prev.content}\n\n$text'));
+      } else {
+        normalizedTurns.add((role: turn.role, content: text));
+      }
+    }
+
+    switch (protocol) {
+      case CustomAiProtocol.openAiCompatible:
+        return {
+          'model': modelId,
+          'messages': [
+            if (split.system.isNotEmpty)
+              {'role': 'system', 'content': split.system},
+            for (final t in normalizedTurns)
+              {'role': t.role, 'content': t.content},
+          ],
+          'max_tokens': maxTokens,
+          'temperature': 0.2,
+          'stream': true,
+        };
+      case CustomAiProtocol.gemini:
+        return {
+          if (split.system.isNotEmpty)
+            'systemInstruction': {
+              'parts': [
+                {'text': split.system},
+              ],
+            },
+          'contents': [
+            for (final t in normalizedTurns)
+              {
+                'role': t.role == 'assistant' ? 'model' : 'user',
+                'parts': [
+                  {'text': t.content},
+                ],
+              },
+          ],
+          'generationConfig': {
+            'maxOutputTokens': maxTokens,
+            'temperature': 0.2,
+          },
+        };
+      case CustomAiProtocol.anthropic:
+        return {
+          'model': modelId,
+          'max_tokens': maxTokens,
+          if (split.system.isNotEmpty) 'system': split.system,
+          'messages': [
+            for (final t in normalizedTurns)
+              {'role': t.role, 'content': t.content},
+          ],
+          'stream': true,
+        };
+    }
   }
 
   Future<void> _runStream({
@@ -583,30 +668,24 @@ class RemoteAiService {
     required CustomAiProvider provider,
     required String cleanBase,
     required String cleanKey,
-    required String systemPrompt,
-    required String userPrompt,
+    required StructuredPrompt split,
     required int maxTokens,
     required CancelToken cancelToken,
   }) async {
     var seq = 0;
     try {
+      final payload = buildRequestPayload(
+        protocol: provider.protocol,
+        modelId: provider.modelId,
+        split: split,
+        maxTokens: maxTokens,
+      );
       final Response<ResponseBody> response;
       switch (provider.protocol) {
         case CustomAiProtocol.openAiCompatible:
-          final messages = <Map<String, String>>[
-            if (systemPrompt.isNotEmpty)
-              {'role': 'system', 'content': systemPrompt},
-            {'role': 'user', 'content': userPrompt},
-          ];
           response = await _dio.post<ResponseBody>(
             '$cleanBase/chat/completions',
-            data: {
-              'model': provider.modelId,
-              'messages': messages,
-              'max_tokens': maxTokens,
-              'temperature': 0.2,
-              'stream': true,
-            },
+            data: payload,
             cancelToken: cancelToken,
             options: Options(
               responseType: ResponseType.stream,
@@ -621,26 +700,7 @@ class RemoteAiService {
           response = await _dio.post<ResponseBody>(
             '$cleanBase/models/${provider.modelId}:streamGenerateContent',
             queryParameters: {'key': cleanKey, 'alt': 'sse'},
-            data: {
-              if (systemPrompt.isNotEmpty)
-                'systemInstruction': {
-                  'parts': [
-                    {'text': systemPrompt},
-                  ],
-                },
-              'contents': [
-                {
-                  'role': 'user',
-                  'parts': [
-                    {'text': userPrompt},
-                  ],
-                },
-              ],
-              'generationConfig': {
-                'maxOutputTokens': maxTokens,
-                'temperature': 0.2,
-              },
-            },
+            data: payload,
             cancelToken: cancelToken,
             options: Options(
               responseType: ResponseType.stream,
@@ -650,15 +710,7 @@ class RemoteAiService {
         case CustomAiProtocol.anthropic:
           response = await _dio.post<ResponseBody>(
             '$cleanBase/messages',
-            data: {
-              'model': provider.modelId,
-              'max_tokens': maxTokens,
-              if (systemPrompt.isNotEmpty) 'system': systemPrompt,
-              'messages': [
-                {'role': 'user', 'content': userPrompt},
-              ],
-              'stream': true,
-            },
+            data: payload,
             cancelToken: cancelToken,
             options: Options(
               responseType: ResponseType.stream,
@@ -692,26 +744,42 @@ class RemoteAiService {
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter());
 
-      await for (final line in lines) {
-        if (cancelToken.isCancelled) break;
-        final trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        final payload = trimmed.substring(5).trim();
-        if (payload.isEmpty || payload == '[DONE]') continue;
+      final done = Completer<void>();
+      _activeStreamDone = done;
+      _activeLineSub = lines.listen(
+        (line) {
+          if (cancelToken.isCancelled || _stopRequested) {
+            if (!done.isCompleted) done.complete();
+            return;
+          }
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) return;
+          final rawPayload = trimmed.substring(5).trim();
+          if (rawPayload.isEmpty || rawPayload == '[DONE]') return;
 
-        final delta = extractSseDelta(provider.protocol, payload);
-        if (delta != null && delta.isNotEmpty) {
-          seq++;
-          _tokenController.add(
-            InferenceTokenEvent(
-              sessionId: sessionId,
-              seq: seq,
-              token: delta,
-              isDone: false,
-            ),
-          );
-        }
-      }
+          final delta = extractSseDelta(provider.protocol, rawPayload);
+          if (delta != null && delta.isNotEmpty) {
+            seq++;
+            _tokenController.add(
+              InferenceTokenEvent(
+                sessionId: sessionId,
+                seq: seq,
+                token: delta,
+                isDone: false,
+              ),
+            );
+          }
+        },
+        onError: (Object err, StackTrace st) {
+          if (!done.isCompleted) done.completeError(err, st);
+        },
+        onDone: () {
+          if (!done.isCompleted) done.complete();
+        },
+        cancelOnError: true,
+      );
+
+      await done.future;
 
       seq++;
       _tokenController.add(
@@ -720,7 +788,7 @@ class RemoteAiService {
           seq: seq,
           token: '',
           isDone: true,
-          isStopped: cancelToken.isCancelled,
+          isStopped: cancelToken.isCancelled || _stopRequested,
         ),
       );
     } on DioException catch (e) {
@@ -751,6 +819,9 @@ class RemoteAiService {
       if (_activeSessionId == sessionId) {
         _activeCancel = null;
         _activeSessionId = null;
+        _activeLineSub = null;
+        _activeStreamDone = null;
+        _stopRequested = false;
       }
     }
   }

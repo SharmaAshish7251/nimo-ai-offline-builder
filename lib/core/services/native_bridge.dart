@@ -296,9 +296,11 @@ class NativeBridge {
     }
   }
 
-  Future<void> stopGeneration() async {
+  Future<void> stopGeneration({String? sessionId}) async {
     try {
-      await _method.invokeMethod<void>('stopGeneration');
+      await _method.invokeMethod<void>('stopGeneration', {
+        if (sessionId != null) 'sessionId': sessionId,
+      });
     } catch (_) {}
   }
 

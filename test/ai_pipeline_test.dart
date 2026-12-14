@@ -1,11 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nimo_ai/core/ai/loop_detector.dart';
+import 'package:nimo_ai/core/ai/memory_manager.dart';
 import 'package:nimo_ai/core/ai/prompt_builder.dart';
 import 'package:nimo_ai/core/ai/sentinel_stream_parser.dart';
 import 'package:nimo_ai/core/ai/symbol_indexer.dart';
 import 'package:nimo_ai/core/validation/autofix_guard.dart';
 import 'package:nimo_ai/core/validation/preflight_validator.dart';
 import 'package:nimo_ai/data/models/entities.dart';
+import 'package:nimo_ai/state/app_providers.dart';
 
 void main() {
   group('SentinelStreamParser', () {
@@ -258,9 +260,47 @@ const x = 2;
           userMessage: 'hi',
           activeModelName: 'Qwen 2.5 Coder 0.5B',
         );
-        expect(prompt, contains('User: hi'));
+        expect(prompt, contains('hi'));
         expect(prompt, isNot(contains('<nimo_file')));
         expect(prompt, isNot(contains('viewport')));
+      },
+    );
+
+    test(
+      'buildChatPrompt retains 20+ messages and formats structured turns & memory',
+      () {
+        final msgs = List.generate(22, (i) {
+          return ChatMessage(
+            id: 'm$i',
+            projectId: 'chat1',
+            role: i.isEven ? 'user' : 'assistant',
+            content: 'Message number $i about project planning',
+            status: MessageStatus.complete,
+            createdAt: DateTime(2026),
+          );
+        });
+        final prompt = PromptBuilder.buildChatPrompt(
+          recentMessages: msgs,
+          userMessage: 'Summarize point 0',
+          isRemoteModel: true,
+          memories: [
+            MemoryFact(
+              id: 'mem1',
+              scope: MemoryScope.global,
+              fact: 'Always answer concisely in bullet points.',
+              createdAt: DateTime(2026),
+              updatedAt: DateTime(2026),
+            ),
+          ],
+        );
+        final structured = PromptBuilder.splitStructuredPrompt(prompt);
+        expect(structured.turns.length, 22);
+        expect(structured.turns.first.content, contains('Message number 0'));
+        expect(structured.user, 'Summarize point 0');
+        expect(
+          structured.system,
+          contains('Always answer concisely in bullet points.'),
+        );
       },
     );
 
@@ -284,6 +324,126 @@ const x = 2;
       );
       expect(prompt, contains('<nimo_file'));
       expect(prompt, contains('Build a timer app'));
+    });
+
+    test(
+      'buildTurnPrompt reads multiple project files & enforces surgical edits on existing apps',
+      () {
+        final project = Project(
+          id: 'p1',
+          name: 'Counter App',
+          type: ProjectType.web,
+          framework: 'html',
+          packageId: 'com.nimo.app.counter',
+          rootPath: '/tmp/counter',
+          createdAt: DateTime(2026),
+          updatedAt: DateTime(2026),
+        );
+        final prompt = PromptBuilder.buildTurnPrompt(
+          tier: DeviceRamTier.recommended6to8Gb,
+          project: project,
+          projectFiles: const {
+            'index.html': '<button id="btn">+</button>',
+            'app.js': 'let count = 0; function inc() { count++; }',
+            'style.css': 'body { color: #fff; }',
+          },
+          activeFilePath: 'index.html',
+          userInstruction: 'Fix the inc counter logic in app.js',
+          recentMessages: [
+            ChatMessage(
+              id: 'u1',
+              projectId: 'p1',
+              role: 'user',
+              content: 'Build counter',
+              status: MessageStatus.complete,
+              createdAt: DateTime(2026),
+            ),
+          ],
+        );
+        final structured = PromptBuilder.splitStructuredPrompt(prompt);
+        expect(structured.system, contains('EXISTING project'));
+        expect(structured.system, contains('Read ALL provided project files'));
+        expect(structured.turns.length, 1);
+        expect(structured.user, contains('--- FILE: app.js ---'));
+        expect(structured.user, contains('--- FILE: index.html ---'));
+        expect(structured.user, contains('--- FILE: style.css ---'));
+      },
+    );
+  });
+
+  group('MemoryManager & WorkspaceState scoping', () {
+    test('extracts explicit remember rules and summarizes older turns', () {
+      final facts = MemoryManager.extractExplicitFacts(
+        'Always use Tailwind CSS and dark mode.\nJust a normal line.',
+      );
+      expect(facts.length, 1);
+      expect(facts.first.fact, contains('Always use Tailwind CSS'));
+
+      final summary = MemoryManager.buildRollingSummary(
+        olderMessages: [
+          ChatMessage(
+            id: '1',
+            projectId: 'c1',
+            role: 'user',
+            content: 'Create an invoice calculator',
+            status: MessageStatus.complete,
+            createdAt: DateTime(2026),
+          ),
+          ChatMessage(
+            id: '2',
+            projectId: 'c1',
+            role: 'assistant',
+            content: 'Built calculator',
+            writtenFiles: const ['index.html', 'app.js'],
+            status: MessageStatus.complete,
+            createdAt: DateTime(2026),
+          ),
+        ],
+      );
+      expect(summary, contains('invoice calculator'));
+      expect(summary, contains('index.html, app.js'));
+    });
+
+    test('WorkspaceState scopes stop/streaming indicator to streamingProjectId', () {
+      final chat1 = Project(
+        id: 'chat_1',
+        name: 'Chat 1',
+        type: ProjectType.chatOnly,
+        framework: 'chat',
+        packageId: 'p.1',
+        rootPath: '',
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      );
+      final chat2 = chat1.copyWith(name: 'Chat 2');
+      final otherProj = Project(
+        id: 'chat_2',
+        name: 'Chat 2',
+        type: ProjectType.chatOnly,
+        framework: 'chat',
+        packageId: 'p.2',
+        rootPath: '',
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      );
+      expect(chat2.id, 'chat_1');
+
+      final viewingChat1 = WorkspaceState(
+        activeProject: chat1,
+        isGenerating: true,
+        streamingProjectId: 'chat_1',
+        streamingProjectTitle: 'Chat 1',
+      );
+      expect(viewingChat1.isGeneratingInCurrentProject, isTrue);
+      expect(viewingChat1.isGeneratingElsewhere, isFalse);
+
+      final viewingChat2 = viewingChat1.copyWith(activeProject: otherProj);
+      expect(viewingChat2.isGeneratingInCurrentProject, isFalse);
+      expect(viewingChat2.isGeneratingElsewhere, isTrue);
+
+      final viewingNewDraft = viewingChat1.copyWith(clearActiveProject: true);
+      expect(viewingNewDraft.isGeneratingInCurrentProject, isFalse);
+      expect(viewingNewDraft.isGeneratingElsewhere, isTrue);
     });
   });
 }

@@ -100,4 +100,26 @@ void main() {
       expect(find.text('auto:fast'), findsOneWidget);
     },
   );
+
+  testWidgets('Drawer opens On-Device AI Memory sheet from Settings', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const ProviderScope(child: NimoAiApp()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('AI Memory'));
+    await tester.tap(find.text('AI Memory'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('On-Device AI Memory'), findsOneWidget);
+    expect(find.text('Add a durable rule or preference'), findsOneWidget);
+  });
 }

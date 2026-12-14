@@ -493,9 +493,10 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                           _looksLikeBuildRequest(prevUserPrompt, msg.content);
                       return _MessageBubble(
                         message: msg,
-                        isStreamingLast: isLast && ws.isGenerating,
+                        isStreamingLast:
+                            isLast && ws.isGeneratingInCurrentProject,
                         isBuilderTurn: ws.isBuilderTurn,
-                        isGeneratingAny: ws.isGenerating,
+                        isGeneratingAny: ws.isGeneratingInCurrentProject,
                         activeFile: ws.activeStreamingFile,
                         activeLines: ws.activeStreamingLines,
                         completedFiles: ws.completedStreamingFiles,
@@ -553,6 +554,62 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                     },
                   ),
           ),
+          if (ws.isGeneratingElsewhere)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 2),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Running in "${ws.streamingProjectTitle ?? "another thread"}"',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => ref
+                          .read(workspaceProvider.notifier)
+                          .openStreamingProject(),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Open'),
+                    ),
+                    TextButton(
+                      onPressed: () => ref
+                          .read(workspaceProvider.notifier)
+                          .stopGeneration(),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: scheme.error,
+                      ),
+                      child: Text(strings.stop),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           SafeArea(
             top: false,
             child: Padding(
@@ -604,7 +661,8 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                       children: [
                         IconButton(
                           visualDensity: VisualDensity.compact,
-                          onPressed: ws.isGenerating ? null : _toggleMic,
+                          onPressed:
+                              ws.isGeneratingInCurrentProject ? null : _toggleMic,
                           tooltip: 'Voice input',
                           icon: FaIcon(
                             _isListening
@@ -623,7 +681,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                             maxLines: 4,
                             textInputAction: TextInputAction.send,
                             onSubmitted: (_) {
-                              if (!ws.isGenerating) _submit();
+                              if (!ws.isGeneratingInCurrentProject) _submit();
                             },
                             decoration: InputDecoration(
                               hintText:
@@ -643,7 +701,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                           ),
                         ),
                         const SizedBox(width: 4),
-                        if (ws.isGenerating)
+                        if (ws.isGeneratingInCurrentProject)
                           FilledButton.icon(
                             style: FilledButton.styleFrom(
                               backgroundColor: scheme.error,

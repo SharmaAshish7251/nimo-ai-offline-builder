@@ -11,6 +11,7 @@ import '../../state/app_providers.dart';
 import '../screens/log_viewer_screen.dart';
 import '../sheets/history_cleaner_screens.dart';
 import '../sheets/integrations_sheet.dart';
+import '../sheets/memory_manager_sheet.dart';
 import '../sheets/model_manager_sheet.dart';
 import '../tabs/chat_tab.dart';
 import '../tabs/code_tab.dart';
@@ -834,7 +835,10 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                 childrenPadding: const EdgeInsets.only(left: 12),
                 children: [
                   ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 260),
+                    constraints: BoxConstraints(
+                      maxHeight: (MediaQuery.sizeOf(context).height * 0.30)
+                          .clamp(140.0, 240.0),
+                    ),
                     child: SingleChildScrollView(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -849,6 +853,18 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                             onTap: () {
                               Navigator.of(context).pop();
                               showModelManagerSheet(context, ref);
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(
+                              FontAwesomeIcons.brain,
+                              size: 15,
+                            ),
+                            title: const Text('AI Memory'),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showMemoryManagerSheet(context, ref);
                             },
                           ),
                           ListTile(

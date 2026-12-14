@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/ai/loop_detector.dart';
+import '../core/ai/memory_manager.dart';
 import '../core/ai/prompt_builder.dart';
 import '../core/ai/sentinel_stream_parser.dart';
 import '../core/l10n/app_strings.dart';
@@ -658,6 +659,99 @@ class CustomProvidersController extends Notifier<List<CustomAiProvider>> {
   }
 }
 
+class MemoryState {
+  const MemoryState({
+    this.enabled = true,
+    this.facts = const [],
+    this.estimatedBytes = 0,
+  });
+
+  final bool enabled;
+  final List<MemoryFact> facts;
+  final int estimatedBytes;
+
+  MemoryState copyWith({
+    bool? enabled,
+    List<MemoryFact>? facts,
+    int? estimatedBytes,
+  }) {
+    return MemoryState(
+      enabled: enabled ?? this.enabled,
+      facts: facts ?? this.facts,
+      estimatedBytes: estimatedBytes ?? this.estimatedBytes,
+    );
+  }
+}
+
+final memoryProvider = NotifierProvider<MemoryController, MemoryState>(
+  MemoryController.new,
+);
+
+class MemoryController extends Notifier<MemoryState> {
+  static const _enabledPrefKey = 'nimo_memory_enabled';
+
+  @override
+  MemoryState build() {
+    reload();
+    return const MemoryState();
+  }
+
+  Future<void> reload() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final enabled = prefs.getBool(_enabledPrefKey) ?? true;
+      final facts = await AppDatabase.instance.listMemories();
+      final bytes = await AppDatabase.instance.estimateMemoryStorageBytes();
+      state = MemoryState(
+        enabled: enabled,
+        facts: facts,
+        estimatedBytes: bytes,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    state = state.copyWith(enabled: enabled);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_enabledPrefKey, enabled);
+    } catch (_) {}
+  }
+
+  Future<void> addFact(
+    String factText, {
+    MemoryScope scope = MemoryScope.global,
+    String? projectId,
+    String source = 'user',
+  }) async {
+    final trimmed = factText.trim();
+    if (trimmed.isEmpty) return;
+    final now = DateTime.now();
+    await AppDatabase.instance.upsertMemory(
+      MemoryFact(
+        id: 'mem_${now.microsecondsSinceEpoch}',
+        scope: scope,
+        projectId: scope == MemoryScope.project ? projectId : null,
+        fact: trimmed,
+        source: source,
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+    await reload();
+  }
+
+  Future<void> deleteFact(String id) async {
+    await AppDatabase.instance.deleteMemory(id);
+    await reload();
+  }
+
+  Future<void> clearAll({String? projectId}) async {
+    await AppDatabase.instance.clearMemories(projectId: projectId);
+    await reload();
+  }
+}
+
 final buildsProvider = NotifierProvider<BuildsController, List<BuildRecord>>(
   BuildsController.new,
 );
@@ -733,6 +827,8 @@ class WorkspaceState {
     this.activeStreamingLines = 0,
     this.completedStreamingFiles = const [],
     this.streamingMessageId,
+    this.streamingProjectId,
+    this.streamingProjectTitle,
     this.previewVersion = 0,
     this.previewError,
     this.tapToEditMode = false,
@@ -756,12 +852,24 @@ class WorkspaceState {
   final int activeStreamingLines;
   final List<String> completedStreamingFiles;
   final String? streamingMessageId;
+  final String? streamingProjectId;
+  final String? streamingProjectTitle;
   final int previewVersion;
   final String? previewError;
   final bool tapToEditMode;
   final bool matchThemeOnPreview;
   final AssistantMode assistantMode;
   final bool isBuilderTurn;
+
+  bool get isGeneratingInCurrentProject =>
+      isGenerating &&
+      streamingProjectId != null &&
+      activeProject?.id == streamingProjectId;
+
+  bool get isGeneratingElsewhere =>
+      isGenerating &&
+      streamingProjectId != null &&
+      activeProject?.id != streamingProjectId;
 
   WorkspaceState copyWith({
     List<Project>? projects,
@@ -782,6 +890,9 @@ class WorkspaceState {
     int? activeStreamingLines,
     List<String>? completedStreamingFiles,
     String? streamingMessageId,
+    String? streamingProjectId,
+    String? streamingProjectTitle,
+    bool clearStreamingSession = false,
     int? previewVersion,
     String? previewError,
     bool clearPreviewError = false,
@@ -812,7 +923,15 @@ class WorkspaceState {
       activeStreamingLines: activeStreamingLines ?? this.activeStreamingLines,
       completedStreamingFiles:
           completedStreamingFiles ?? this.completedStreamingFiles,
-      streamingMessageId: streamingMessageId ?? this.streamingMessageId,
+      streamingMessageId: clearStreamingSession
+          ? null
+          : (streamingMessageId ?? this.streamingMessageId),
+      streamingProjectId: clearStreamingSession
+          ? null
+          : (streamingProjectId ?? this.streamingProjectId),
+      streamingProjectTitle: clearStreamingSession
+          ? null
+          : (streamingProjectTitle ?? this.streamingProjectTitle),
       previewVersion: previewVersion ?? this.previewVersion,
       previewError: clearPreviewError
           ? null
@@ -840,12 +959,19 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   StreamSubscription<Map<String, dynamic>>? _actionSub;
   AppLifecycleListener? _lifecycleListener;
   Timer? _batchTimer;
+  Timer? _stopWatchdog;
   final StringBuffer _pendingBatch = StringBuffer();
   final Stopwatch _genStopwatch = Stopwatch();
   int? _firstTokenMs;
   int _latestSeq = 0;
   int _tokenCounter = 0;
   bool _usingRemoteStream = false;
+
+  Project? _streamingProject;
+  List<ChatMessage> _streamingMessages = const [];
+  Map<String, String> _streamingFiles = const {};
+  String? _streamingActiveFilePath;
+  bool _streamingIsBuilder = false;
 
   @override
   WorkspaceState build() {
@@ -864,6 +990,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       _remoteTokenSub?.cancel();
       _actionSub?.cancel();
       _batchTimer?.cancel();
+      _stopWatchdog?.cancel();
     });
     _init();
     return const WorkspaceState();
@@ -961,9 +1088,16 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       _loopDetector.reset();
       _appliedEditKeys.clear();
       _pendingBatch.clear();
+      _streamingProject = state.activeProject;
+      _streamingMessages = List<ChatMessage>.from(state.messages);
+      _streamingFiles = Map<String, String>.from(state.files);
+      _streamingActiveFilePath = state.activeFilePath;
+      _streamingIsBuilder = isBuilderSession;
       state = state.copyWith(
         isGenerating: isRunning,
         streamingMessageId: sessionId,
+        streamingProjectId: state.activeProject?.id,
+        streamingProjectTitle: state.activeProject?.name,
         isBuilderTurn: isBuilderSession,
       );
     }
@@ -1029,7 +1163,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       messages: updatedMessages,
       isGenerating: false,
       clearStreamingFile: true,
+      clearStreamingSession: true,
     );
+    _streamingProject = null;
   }
 
   void selectTab(int index) {
@@ -1084,7 +1220,6 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   Future<void> switchWorkspaceSection(WorkspaceSection section) async {
-    if (state.isGenerating) return;
     if (section == WorkspaceSection.chat) {
       final chats = state.projects
           .where((p) => p.type == ProjectType.chatOnly)
@@ -1115,9 +1250,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   Future<void> startNewChat() async {
-    if (state.isGenerating) return;
     _autoFixGuard.reset();
-    _appliedEditKeys.clear();
     state = state.copyWith(
       clearActiveProject: true,
       workspaceSection: WorkspaceSection.chat,
@@ -1135,9 +1268,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   Future<void> startNewBuilderDraft() async {
-    if (state.isGenerating) return;
     _autoFixGuard.reset();
-    _appliedEditKeys.clear();
     state = state.copyWith(
       clearActiveProject: true,
       workspaceSection: WorkspaceSection.builder,
@@ -1152,6 +1283,16 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       clearPreviewError: true,
     );
     await _rememberLastProjectId(null);
+  }
+
+  Future<void> openStreamingProject() async {
+    final targetId = state.streamingProjectId;
+    if (targetId == null) return;
+    final match = state.projects.where((p) => p.id == targetId).firstOrNull ??
+        (_streamingProject?.id == targetId ? _streamingProject : null);
+    if (match != null) {
+      await openProject(match);
+    }
   }
 
   Future<void> startNewBlankProject() async {
@@ -1202,13 +1343,22 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
   Future<void> openProject(Project project) async {
     final projects = await AppDatabase.instance.listProjects();
-    final messages = await AppDatabase.instance.listMessages(project.id);
+    final isStreamingThis =
+        state.isGenerating && state.streamingProjectId == project.id;
+    final messages = isStreamingThis && _streamingMessages.isNotEmpty
+        ? List<ChatMessage>.from(_streamingMessages)
+        : await AppDatabase.instance.listMessages(project.id);
     final isChatOnly = project.type == ProjectType.chatOnly;
     final files = isChatOnly
         ? const <String, String>{}
-        : await ProjectWorkspace.instance.readProjectFiles(project.rootPath);
-    _autoFixGuard.reset();
-    _appliedEditKeys.clear();
+        : (isStreamingThis && _streamingFiles.isNotEmpty
+              ? Map<String, String>.from(_streamingFiles)
+              : await ProjectWorkspace.instance.readProjectFiles(
+                  project.rootPath,
+                ));
+    if (!isStreamingThis) {
+      _autoFixGuard.reset();
+    }
     await _rememberLastProjectId(project.id);
 
     state = state.copyWith(
@@ -1222,10 +1372,13 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       messages: messages,
       files: files,
       previousFiles: files,
-      activeFilePath: files.containsKey('index.html')
-          ? 'index.html'
-          : (files.keys.isNotEmpty ? files.keys.first : null),
+      activeFilePath: isStreamingThis && _streamingActiveFilePath != null
+          ? _streamingActiveFilePath
+          : (files.containsKey('index.html')
+                ? 'index.html'
+                : (files.keys.isNotEmpty ? files.keys.first : null)),
       clearActiveFilePath: files.isEmpty,
+      isBuilderTurn: isStreamingThis ? _streamingIsBuilder : !isChatOnly,
       hasUnreadCode: false,
       hasUnreadPreview: false,
       previewVersion: state.previewVersion + 1,
@@ -1399,7 +1552,14 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     bool forceOfflineLocal = false,
   }) async {
     final text = rawPrompt.trim();
-    if (text.isEmpty || state.isGenerating) return;
+    if (text.isEmpty) return;
+    if (state.isGenerating) {
+      ref.read(toastProvider.notifier).show(
+        'A task is still running in "${state.streamingProjectTitle ?? "another thread"}". Stop or open it first.',
+        kind: NimoToastKind.info,
+      );
+      return;
+    }
 
     final mode = overrideMode ??
         (state.workspaceSection == WorkspaceSection.builder
@@ -1458,7 +1618,25 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     }
 
     final conversationId = project!.id;
+    final memState = ref.read(memoryProvider);
+    var memories = const <MemoryFact>[];
+    if (memState.enabled) {
+      final extracted = MemoryManager.extractExplicitFacts(
+        text,
+        projectId: isBuilder ? conversationId : null,
+      );
+      for (final fact in extracted) {
+        await AppDatabase.instance.upsertMemory(fact);
+      }
+      if (extracted.isNotEmpty) {
+        await ref.read(memoryProvider.notifier).reload();
+      }
+      memories = await AppDatabase.instance.listMemories(
+        projectId: conversationId,
+      );
+    }
 
+    final priorMessages = List<ChatMessage>.from(state.messages);
     final userMsg = ChatMessage(
       id: _uuid.v4(),
       projectId: conversationId,
@@ -1492,20 +1670,28 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       ..start();
 
     final projects = await AppDatabase.instance.listProjects();
+    final initialMessages = [...priorMessages, userMsg, assistantMsg];
+    final initialFiles = Map<String, String>.from(state.files);
+    _streamingProject = project;
+    _streamingMessages = List<ChatMessage>.from(initialMessages);
+    _streamingFiles = Map<String, String>.from(initialFiles);
+    _streamingActiveFilePath = state.activeFilePath;
+    _streamingIsBuilder = isBuilder;
+
     state = state.copyWith(
       projects: projects,
       activeProject: project,
       workspaceSection: isBuilder
           ? WorkspaceSection.builder
           : WorkspaceSection.chat,
-      previousFiles: isBuilder
-          ? Map<String, String>.from(state.files)
-          : const {},
-      messages: [...state.messages, userMsg, assistantMsg],
+      previousFiles: isBuilder ? initialFiles : const {},
+      messages: initialMessages,
       isGenerating: true,
       isBuilderTurn: isBuilder,
       assistantMode: mode,
       streamingMessageId: assistantId,
+      streamingProjectId: conversationId,
+      streamingProjectTitle: project.name,
       completedStreamingFiles: const [],
       clearStreamingFile: true,
     );
@@ -1539,13 +1725,21 @@ class WorkspaceController extends Notifier<WorkspaceState> {
               userInstruction: text,
               accentHex: themeState.accentHex,
               matchTheme: state.matchThemeOnPreview,
+              recentMessages: priorMessages,
+              isRemoteModel: true,
+              memories: memories,
+              memorySummary: project.memorySummary,
+              memoryEnabled: memState.enabled,
             )
           : PromptBuilder.buildChatPrompt(
-              recentMessages: state.messages
-                  .where((m) => m.id != assistantId)
-                  .toList(),
+              recentMessages: priorMessages,
               userMessage: text,
               activeModelName: '${activeRemote.label} (${activeRemote.modelId})',
+              isRemoteModel: true,
+              tier: DeviceRamTier.highEnd12Gb,
+              memories: memories,
+              memorySummary: project.memorySummary,
+              memoryEnabled: memState.enabled,
             );
 
       _usingRemoteStream = true;
@@ -1594,13 +1788,21 @@ class WorkspaceController extends Notifier<WorkspaceState> {
             userInstruction: text,
             accentHex: themeState.accentHex,
             matchTheme: state.matchThemeOnPreview,
+            recentMessages: priorMessages,
+            isRemoteModel: false,
+            memories: memories,
+            memorySummary: project.memorySummary,
+            memoryEnabled: memState.enabled,
           )
         : PromptBuilder.buildChatPrompt(
-            recentMessages: state.messages
-                .where((m) => m.id != assistantId)
-                .toList(),
+            recentMessages: priorMessages,
             userMessage: text,
             activeModelName: activeModel.displayName,
+            isRemoteModel: false,
+            tier: profile.tier,
+            memories: memories,
+            memorySummary: project.memorySummary,
+            memoryEnabled: memState.enabled,
           );
 
     AppLogger.instance.info(
@@ -1649,11 +1851,28 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   Future<void> stopGeneration() async {
+    if (!state.isGenerating) return;
+    final sid = state.streamingMessageId;
     if (_usingRemoteStream) {
       RemoteAiService.instance.stopStream();
     } else {
-      await NativeBridge.instance.stopGeneration();
+      await NativeBridge.instance.stopGeneration(sessionId: sid);
     }
+
+    _stopWatchdog?.cancel();
+    _stopWatchdog = Timer(const Duration(milliseconds: 1200), () async {
+      if (!state.isGenerating || state.streamingMessageId != sid) return;
+      final stillAlive = _usingRemoteStream
+          ? RemoteAiService.instance.isStreaming
+          : ((await NativeBridge.instance.getServiceStatus())?['isRunning'] ==
+                true);
+      if (!stillAlive && state.isGenerating && state.streamingMessageId == sid) {
+        _batchTimer?.cancel();
+        _batchTimer = null;
+        _flushBatch();
+        await _completeStream(isStopped: true);
+      }
+    });
   }
 
   Future<void> regenerateFor(
@@ -1713,19 +1932,26 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     final snapshot = _parser.addChunk(_pendingBatch.toString());
     _pendingBatch.clear();
 
-    if (!state.isBuilderTurn) {
-      final updatedMessages = state.messages.map((m) {
-        if (m.id != state.streamingMessageId) return m;
+    final msgId = state.streamingMessageId;
+    final isSameProjectOpen =
+        state.streamingProjectId != null &&
+        state.activeProject?.id == state.streamingProjectId;
+
+    if (!_streamingIsBuilder) {
+      _streamingMessages = _streamingMessages.map((m) {
+        if (m.id != msgId) return m;
         return m.copyWith(
           content: snapshot.chatProse,
           lastAckedSeq: _latestSeq,
         );
       }).toList();
-      state = state.copyWith(messages: updatedMessages);
+      if (isSameProjectOpen) {
+        state = state.copyWith(messages: List<ChatMessage>.from(_streamingMessages));
+      }
       return;
     }
 
-    final updatedFiles = Map<String, String>.from(state.files);
+    final updatedFiles = Map<String, String>.from(_streamingFiles);
     final completed = <String>[];
 
     for (final entry in snapshot.files.entries) {
@@ -1742,8 +1968,10 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       if (entry.value.isComplete) completed.add(entry.key);
     }
 
-    final updatedMessages = state.messages.map((m) {
-      if (m.id != state.streamingMessageId) return m;
+    _streamingFiles = updatedFiles;
+    _streamingActiveFilePath = snapshot.activeFilePath ?? _streamingActiveFilePath;
+    _streamingMessages = _streamingMessages.map((m) {
+      if (m.id != msgId) return m;
       return m.copyWith(
         content: snapshot.chatProse,
         lastAckedSeq: _latestSeq,
@@ -1751,18 +1979,22 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       );
     }).toList();
 
-    state = state.copyWith(
-      messages: updatedMessages,
-      files: updatedFiles,
-      activeFilePath: snapshot.activeFilePath ?? state.activeFilePath,
-      activeStreamingFile: snapshot.activeFilePath,
-      activeStreamingLines: snapshot.activeFileLines,
-      completedStreamingFiles: completed,
-      hasUnreadCode: updatedFiles.isNotEmpty && state.activeTab != 1,
-    );
+    if (isSameProjectOpen) {
+      state = state.copyWith(
+        messages: List<ChatMessage>.from(_streamingMessages),
+        files: updatedFiles,
+        activeFilePath: snapshot.activeFilePath ?? state.activeFilePath,
+        activeStreamingFile: snapshot.activeFilePath,
+        activeStreamingLines: snapshot.activeFileLines,
+        completedStreamingFiles: completed,
+        hasUnreadCode: updatedFiles.isNotEmpty && state.activeTab != 1,
+      );
+    }
   }
 
   Future<void> _completeStream({required bool isStopped, String? error}) async {
+    _stopWatchdog?.cancel();
+    _stopWatchdog = null;
     try {
       _genStopwatch.stop();
       final elapsedMs = _genStopwatch.elapsedMilliseconds;
@@ -1774,14 +2006,27 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         AppLogger.instance.info(
           LogCategory.inference,
           'TokenStream',
-          'Stream finished in ${(elapsedMs / 1000).toStringAsFixed(2)}s (firstToken=${firstTokenMs != null ? "${(firstTokenMs / 1000).toStringAsFixed(2)}s" : "n/a"}, stopped=$isStopped, files=${state.files.length})',
+          'Stream finished in ${(elapsedMs / 1000).toStringAsFixed(2)}s (firstToken=${firstTokenMs != null ? "${(firstTokenMs / 1000).toStringAsFixed(2)}s" : "n/a"}, stopped=$isStopped, files=${_streamingFiles.length})',
         );
       }
-      final project = state.activeProject;
+      final project = _streamingProject ?? state.activeProject;
       final msgId = state.streamingMessageId;
+      final isViewingTarget =
+          project != null && state.activeProject?.id == project.id;
+      final sourceMessages =
+          _streamingMessages.isNotEmpty ? _streamingMessages : state.messages;
 
-      if (!state.isBuilderTurn && msgId != null) {
-        final finalMessages = state.messages.map((m) {
+      String nextRollingSummary(Project p, List<ChatMessage> allMsgs) {
+        if (allMsgs.length <= 12) return p.memorySummary;
+        final older = allMsgs.sublist(0, allMsgs.length - 10);
+        return MemoryManager.buildRollingSummary(
+          olderMessages: older,
+          existingSummary: p.memorySummary,
+        );
+      }
+
+      if (!_streamingIsBuilder && msgId != null) {
+        final finalMessages = sourceMessages.map((m) {
           if (m.id != msgId) return m;
           return m.copyWith(
             content: error != null && m.content.isEmpty ? error : m.content,
@@ -1799,24 +2044,51 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         var refreshedProjects = state.projects;
         var touchedProject = project;
         if (project != null) {
-          touchedProject = project.copyWith(updatedAt: DateTime.now());
+          touchedProject = project.copyWith(
+            memorySummary: nextRollingSummary(project, finalMessages),
+            updatedAt: DateTime.now(),
+          );
           await AppDatabase.instance.upsertProject(touchedProject);
           refreshedProjects = await AppDatabase.instance.listProjects();
         }
-        state = state.copyWith(
-          projects: refreshedProjects,
-          activeProject: touchedProject,
-          messages: finalMessages,
-          isGenerating: false,
-          clearStreamingFile: true,
-        );
+        if (isViewingTarget) {
+          state = state.copyWith(
+            projects: refreshedProjects,
+            activeProject: touchedProject,
+            messages: finalMessages,
+            isGenerating: false,
+            clearStreamingFile: true,
+            clearStreamingSession: true,
+          );
+        } else {
+          state = state.copyWith(
+            projects: refreshedProjects,
+            isGenerating: false,
+            clearStreamingFile: true,
+            clearStreamingSession: true,
+          );
+          if (project != null && !isStopped) {
+            ref.read(toastProvider.notifier).show(
+              'Reply ready in "${project.name}"',
+              kind: NimoToastKind.success,
+            );
+          }
+        }
+        if (ref.read(memoryProvider).enabled) {
+          await ref.read(memoryProvider.notifier).reload();
+        }
         return;
       }
 
       if (project != null && msgId != null) {
-        var workingFiles = Map<String, String>.from(state.files);
-        var activePath = state.activeFilePath;
-        final assistantMessage = state.messages
+        var workingFiles = Map<String, String>.from(
+          _streamingFiles.isNotEmpty || !isViewingTarget
+              ? _streamingFiles
+              : state.files,
+        );
+        var activePath =
+            isViewingTarget ? state.activeFilePath : _streamingActiveFilePath;
+        final assistantMessage = sourceMessages
             .where((message) => message.id == msgId)
             .firstOrNull;
         var writtenFiles = List<String>.from(
@@ -1894,7 +2166,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         final docsSubfolder = ProjectWorkspace.instance.documentsFolderNameFor(
           project,
         );
-        final finalMessages = state.messages.map((m) {
+        final finalMessages = sourceMessages.map((m) {
           if (m.id != msgId) return m;
           final trimmedContent = m.content.trim();
           final onlyEmptyFence = RegExp(
@@ -1929,25 +2201,51 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         for (final m in finalMessages.where((m) => m.id == msgId)) {
           await AppDatabase.instance.upsertMessage(m);
         }
-        final touchedProject = project.copyWith(updatedAt: DateTime.now());
+        final touchedProject = project.copyWith(
+          memorySummary: nextRollingSummary(project, finalMessages),
+          updatedAt: DateTime.now(),
+        );
         await AppDatabase.instance.upsertProject(touchedProject);
         final refreshedProjects = await AppDatabase.instance.listProjects();
 
+        if (isViewingTarget) {
+          state = state.copyWith(
+            projects: refreshedProjects,
+            activeProject: touchedProject,
+            messages: finalMessages,
+            files: workingFiles,
+            activeFilePath: activePath,
+            isGenerating: false,
+            clearStreamingFile: true,
+            clearStreamingSession: true,
+            hasUnreadCode: workingFiles.isNotEmpty && state.activeTab != 1,
+            hasUnreadPreview: state.activeTab != 2,
+            previewVersion: state.previewVersion + 1,
+            previewError: firstError?.message,
+          );
+        } else {
+          state = state.copyWith(
+            projects: refreshedProjects,
+            isGenerating: false,
+            clearStreamingFile: true,
+            clearStreamingSession: true,
+          );
+          if (!isStopped) {
+            ref.read(toastProvider.notifier).show(
+              'App files ready in "${project.name}"',
+              kind: NimoToastKind.success,
+            );
+          }
+        }
+        if (ref.read(memoryProvider).enabled) {
+          await ref.read(memoryProvider.notifier).reload();
+        }
+      } else {
         state = state.copyWith(
-          projects: refreshedProjects,
-          activeProject: touchedProject,
-          messages: finalMessages,
-          files: workingFiles,
-          activeFilePath: activePath,
           isGenerating: false,
           clearStreamingFile: true,
-          hasUnreadCode: workingFiles.isNotEmpty && state.activeTab != 1,
-          hasUnreadPreview: state.activeTab != 2,
-          previewVersion: state.previewVersion + 1,
-          previewError: firstError?.message,
+          clearStreamingSession: true,
         );
-      } else {
-        state = state.copyWith(isGenerating: false, clearStreamingFile: true);
       }
     } catch (e) {
       AppLogger.instance.error(
@@ -1975,14 +2273,27 @@ class WorkspaceController extends Notifier<WorkspaceState> {
           messages: finalMessages,
           isGenerating: false,
           clearStreamingFile: true,
+          clearStreamingSession: true,
           previewError: 'Could not save the generated response.',
         );
       } else {
-        state = state.copyWith(isGenerating: false, clearStreamingFile: true);
+        state = state.copyWith(
+          isGenerating: false,
+          clearStreamingFile: true,
+          clearStreamingSession: true,
+        );
       }
     } finally {
+      _streamingProject = null;
+      _streamingMessages = const [];
+      _streamingFiles = const {};
+      _streamingActiveFilePath = null;
       if (state.isGenerating) {
-        state = state.copyWith(isGenerating: false, clearStreamingFile: true);
+        state = state.copyWith(
+          isGenerating: false,
+          clearStreamingFile: true,
+          clearStreamingSession: true,
+        );
       }
     }
   }
@@ -1999,10 +2310,14 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     final nextMessages = state.messages
         .map((m) => m.id == updated.id ? updated : m)
         .toList();
+    _streamingProject = null;
+    _streamingMessages = const [];
+    _streamingFiles = const {};
     state = state.copyWith(
       messages: nextMessages,
       isGenerating: false,
       clearStreamingFile: true,
+      clearStreamingSession: true,
     );
   }
 
