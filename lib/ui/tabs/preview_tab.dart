@@ -25,6 +25,8 @@ class _PreviewTabState extends ConsumerState<PreviewTab> {
   bool _landscape = false;
   bool _showConsoleDetails = false;
   final String _selectedPage = 'index.html';
+  String? _loadedProjectId;
+  bool _tapHandlerRegistered = false;
   int _lastLoadedVersion = -1;
   final List<String> _consoleLogs = [];
 
@@ -35,6 +37,12 @@ class _PreviewTabState extends ConsumerState<PreviewTab> {
     final profile = ref.watch(deviceProfileProvider);
     final scheme = Theme.of(context).colorScheme;
     final project = ws.activeProject;
+
+    if (project?.id != _loadedProjectId) {
+      _loadedProjectId = project?.id;
+      _tapHandlerRegistered = false;
+      _consoleLogs.clear();
+    }
 
     if (project == null || ws.files.isEmpty) {
       return Center(
@@ -284,26 +292,29 @@ class _PreviewTabState extends ConsumerState<PreviewTab> {
   }
 
   Future<void> _injectTapToEditScript(InAppWebViewController controller) async {
-    controller.addJavaScriptHandler(
-      handlerName: 'nimoTapSelect',
-      callback: (args) {
-        final snippet = args.isNotEmpty ? args.first.toString() : '';
-        if (snippet.isNotEmpty) {
-          ref.read(workspaceProvider.notifier).toggleTapToEdit();
-          ref.read(workspaceProvider.notifier).selectTab(0);
-          ref
-              .read(toastProvider.notifier)
-              .show(
-                'Selected element — describe your change in Chat',
-                kind: NimoToastKind.info,
-              );
-          ref
-              .read(workspaceProvider.notifier)
-              .sendPrompt('Update this selected UI element:\n$snippet');
-        }
-        return null;
-      },
-    );
+    if (!_tapHandlerRegistered) {
+      _tapHandlerRegistered = true;
+      controller.addJavaScriptHandler(
+        handlerName: 'nimoTapSelect',
+        callback: (args) {
+          final snippet = args.isNotEmpty ? args.first.toString() : '';
+          if (snippet.isNotEmpty) {
+            ref.read(workspaceProvider.notifier).toggleTapToEdit();
+            ref.read(workspaceProvider.notifier).selectTab(0);
+            ref
+                .read(toastProvider.notifier)
+                .show(
+                  'Selected element — describe your change in Chat',
+                  kind: NimoToastKind.info,
+                );
+            ref
+                .read(workspaceProvider.notifier)
+                .sendPrompt('Update this selected UI element:\n$snippet');
+          }
+          return null;
+        },
+      );
+    }
     await controller.evaluateJavascript(
       source: '''
         document.addEventListener('click', function(e) {

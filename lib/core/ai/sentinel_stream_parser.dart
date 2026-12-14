@@ -34,45 +34,112 @@ class StreamParseSnapshot {
 /// Completely immune to triple backticks inside generated code.
 class SentinelStreamParser {
   final StringBuffer _rawBuffer = StringBuffer();
+  int _committedCursor = 0;
+  final StringBuffer _committedProse = StringBuffer();
+  final Map<String, ParsedFileUpdate> _committedFiles = {};
 
-  void reset() => _rawBuffer.clear();
+  void reset() {
+    _rawBuffer.clear();
+    _committedCursor = 0;
+    _committedProse.clear();
+    _committedFiles.clear();
+  }
 
   StreamParseSnapshot addChunk(String chunk) {
     _rawBuffer.write(chunk);
-    return parseFull(_rawBuffer.toString());
+    final raw = _rawBuffer.toString();
+    var tailSnap = _parseSlice(raw, _committedCursor);
+
+    // Advance committed cursor past completed tags (or plain prose far from `<`).
+    if (tailSnap.completedEndOffset > _committedCursor) {
+      final slice = _parseSlice(
+        raw,
+        _committedCursor,
+        limit: tailSnap.completedEndOffset,
+      );
+      if (slice.chatProseRaw.isNotEmpty) {
+        _committedProse.write(slice.chatProseRaw);
+      }
+      _committedFiles.addAll(slice.files);
+      _committedCursor = tailSnap.completedEndOffset;
+      tailSnap = _parseSlice(raw, _committedCursor);
+    } else if (tailSnap.activeFilePath == null) {
+      final remaining = raw.length - _committedCursor;
+      if (remaining > 96) {
+        final safeCut = raw.length - 48;
+        if (raw.indexOf('<', _committedCursor) == -1 ||
+            (raw.lastIndexOf('<') < safeCut &&
+                !raw.substring(_committedCursor, safeCut).contains('<nimo_'))) {
+          _committedProse.write(raw.substring(_committedCursor, safeCut));
+          _committedCursor = safeCut;
+          tailSnap = _parseSlice(raw, _committedCursor);
+        }
+      }
+    }
+
+    final mergedFiles = Map<String, ParsedFileUpdate>.from(_committedFiles)
+      ..addAll(tailSnap.files);
+    final prose = '${_committedProse.toString()}${tailSnap.chatProseRaw}'.trim();
+    return StreamParseSnapshot(
+      chatProse: prose,
+      activeFilePath: tailSnap.activeFilePath,
+      activeFileLines: tailSnap.activeFileLines,
+      files: mergedFiles,
+    );
   }
 
   static StreamParseSnapshot parseFull(String raw) {
+    final res = _parseSlice(raw, 0);
+    return StreamParseSnapshot(
+      chatProse: res.chatProseRaw.trim(),
+      activeFilePath: res.activeFilePath,
+      activeFileLines: res.activeFileLines,
+      files: res.files,
+    );
+  }
+
+  static ({
+    String chatProseRaw,
+    String? activeFilePath,
+    int activeFileLines,
+    Map<String, ParsedFileUpdate> files,
+    int completedEndOffset,
+  })
+  _parseSlice(String raw, int start, {int? limit}) {
+    final endLimit = limit ?? raw.length;
     final chatBuffer = StringBuffer();
     final files = <String, ParsedFileUpdate>{};
     String? activeFile;
     var activeLines = 0;
+    var completedEnd = start;
 
-    var cursor = 0;
+    var cursor = start;
     final openTagRegex = RegExp(
       r'''<(nimo_file|nimo_edit)\s+path=(?:"([^"]+)"|'([^']+)')\s*>''',
       caseSensitive: false,
     );
 
-    while (cursor < raw.length) {
-      final match = openTagRegex.firstMatch(raw.substring(cursor));
+    while (cursor < endLimit) {
+      final match = openTagRegex
+          .allMatches(raw, cursor)
+          .where((m) => m.end <= endLimit)
+          .firstOrNull;
       if (match == null) {
-        chatBuffer.write(raw.substring(cursor));
+        chatBuffer.write(raw.substring(cursor, endLimit));
         break;
       }
 
-      // Append prose before the tag
-      if (match.start > 0) {
-        chatBuffer.write(raw.substring(cursor, cursor + match.start));
+      if (match.start > cursor) {
+        chatBuffer.write(raw.substring(cursor, match.start));
       }
 
       final tagName = match.group(1)!.toLowerCase();
       final filePath = (match.group(2) ?? match.group(3) ?? '').trim();
       if (filePath.isEmpty) {
-        cursor += match.end;
+        cursor = match.end;
         continue;
       }
-      final bodyStart = cursor + match.end;
+      final bodyStart = match.end;
       final closeTag = '</$tagName>';
       final closeIndex = raw.indexOf(closeTag, bodyStart);
 
@@ -80,9 +147,10 @@ class SentinelStreamParser {
           ? ParsedFileOp.searchReplace
           : ParsedFileOp.writeWhole;
 
-      if (closeIndex == -1) {
-        // Still streaming inside this file tag
-        final partialContent = _trimLeadingNewline(raw.substring(bodyStart));
+      if (closeIndex == -1 || closeIndex + closeTag.length > endLimit) {
+        final partialContent = _trimLeadingNewline(
+          raw.substring(bodyStart, endLimit),
+        );
         activeFile = filePath;
         activeLines = _countLines(partialContent);
         files[filePath] = ParsedFileUpdate(
@@ -103,14 +171,16 @@ class SentinelStreamParser {
           isComplete: true,
         );
         cursor = closeIndex + closeTag.length;
+        completedEnd = cursor;
       }
     }
 
-    return StreamParseSnapshot(
-      chatProse: chatBuffer.toString().trim(),
+    return (
+      chatProseRaw: chatBuffer.toString(),
       activeFilePath: activeFile,
       activeFileLines: activeLines,
       files: files,
+      completedEndOffset: completedEnd,
     );
   }
 

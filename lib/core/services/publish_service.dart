@@ -184,6 +184,7 @@ class PublishService {
 
     try {
       // Ensure repo exists (create with auto_init if missing)
+      var targetBranch = branch;
       final repoResp = await _dio.get<Map<String, dynamic>>(
         'https://api.github.com/repos/$owner/$repoName',
         options: Options(
@@ -192,7 +193,7 @@ class PublishService {
         ),
       );
       if (repoResp.statusCode == 404) {
-        await _dio.post<Map<String, dynamic>>(
+        final createdResp = await _dio.post<Map<String, dynamic>>(
           'https://api.github.com/user/repos',
           data: {
             'name': repoName,
@@ -202,13 +203,37 @@ class PublishService {
           },
           options: Options(headers: headers),
         );
+        targetBranch =
+            (createdResp.data?['default_branch'] as String?) ?? branch;
+      } else {
+        targetBranch = (repoResp.data?['default_branch'] as String?) ?? branch;
       }
 
-      // Fetch base branch ref
-      final refResp = await _dio.get<Map<String, dynamic>>(
-        'https://api.github.com/repos/$owner/$repoName/git/ref/heads/$branch',
-        options: Options(headers: headers),
+      // Fetch base branch ref (handle empty repository cleanly)
+      var refResp = await _dio.get<Map<String, dynamic>>(
+        'https://api.github.com/repos/$owner/$repoName/git/ref/heads/$targetBranch',
+        options: Options(
+          headers: headers,
+          validateStatus: (s) => s == 200 || s == 404 || s == 409,
+        ),
       );
+      if (refResp.statusCode != 200 && files.isNotEmpty) {
+        final seedEntry = files.entries.first;
+        await _dio.put<Map<String, dynamic>>(
+          'https://api.github.com/repos/$owner/$repoName/contents/${seedEntry.key}',
+          data: {
+            'message': commitMessage,
+            'content': base64Encode(utf8.encode(seedEntry.value)),
+            'branch': targetBranch,
+          },
+          options: Options(headers: headers),
+        );
+        refResp = await _dio.get<Map<String, dynamic>>(
+          'https://api.github.com/repos/$owner/$repoName/git/ref/heads/$targetBranch',
+          options: Options(headers: headers),
+        );
+      }
+
       final parentSha =
           (refResp.data?['object'] as Map<String, dynamic>)['sha'] as String;
       final commitResp = await _dio.get<Map<String, dynamic>>(
@@ -253,7 +278,7 @@ class PublishService {
         options: Options(headers: headers),
       );
       await _dio.patch<Map<String, dynamic>>(
-        'https://api.github.com/repos/$owner/$repoName/git/refs/heads/$branch',
+        'https://api.github.com/repos/$owner/$repoName/git/refs/heads/$targetBranch',
         data: {'sha': newCommitResp.data!['sha'] as String},
         options: Options(headers: headers),
       );

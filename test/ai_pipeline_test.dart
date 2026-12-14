@@ -33,6 +33,34 @@ All done!
     );
 
     test(
+      'incremental addChunk matches parseFull across multi-chunk streams',
+      () {
+        final parser = SentinelStreamParser();
+        const chunks = [
+          'Building your app now. ',
+          'Here is a longer intro sentence before any tags appear in the stream.\n',
+          '<nimo_file path="index.html">\n<h1>Hi</h1>\n</nimo_file>\n',
+          'Updating styles next.\n<nimo_edit path="style.css">\n<<<<<<< SEARCH\nbody{}\n=======\nbody{margin:0;}\n>>>>>>> REPLACE\n</nimo_edit>\nAll set!',
+        ];
+        late StreamParseSnapshot last;
+        for (final c in chunks) {
+          last = parser.addChunk(c);
+        }
+        final full = SentinelStreamParser.parseFull(chunks.join());
+        expect(last.chatProse, full.chatProse);
+        expect(last.files.keys, full.files.keys);
+        expect(
+          last.files['index.html']?.content,
+          full.files['index.html']?.content,
+        );
+        expect(
+          last.files['style.css']?.content,
+          full.files['style.css']?.content,
+        );
+      },
+    );
+
+    test(
       'applies unique search/replace edits and rejects ambiguous matches',
       () {
         const original = 'const title = "Old";\nconst count = 1;\n';

@@ -168,6 +168,10 @@ final deviceProfileProvider =
     );
 
 class DeviceProfileController extends Notifier<DeviceProfile> {
+  final Completer<DeviceProfile> _readyCompleter = Completer<DeviceProfile>();
+
+  Future<DeviceProfile> waitUntilReady() => _readyCompleter.future;
+
   @override
   DeviceProfile build() {
     _runSilent();
@@ -175,17 +179,23 @@ class DeviceProfileController extends Notifier<DeviceProfile> {
   }
 
   Future<void> _runSilent() async {
-    NativeBridge.instance.initNativeLogListener();
-    final profile = await NativeBridge.instance.runSilentBenchmark();
-    state = profile;
-    AppLogger.instance.info(
-      LogCategory.system,
-      'DeviceProfile',
-      'RAM=${profile.totalRamMb}MB (avail=${profile.availableRamMb}MB), tier=${profile.tier.name}, threads=${profile.recommendedThreads}, ctx=${profile.recommendedCtx}',
-    );
-    // Initialize Firebase Messaging lazily after first frame
-    await NotificationsService.instance.initLocalNotifications();
-    await NotificationsService.instance.initFirebaseLazy(tier: profile.tier);
+    try {
+      NativeBridge.instance.initNativeLogListener();
+      final profile = await NativeBridge.instance.runSilentBenchmark();
+      state = profile;
+      AppLogger.instance.info(
+        LogCategory.system,
+        'DeviceProfile',
+        'RAM=${profile.totalRamMb}MB (avail=${profile.availableRamMb}MB), tier=${profile.tier.name}, threads=${profile.recommendedThreads}, ctx=${profile.recommendedCtx}',
+      );
+      // Initialize Firebase Messaging lazily after first frame
+      await NotificationsService.instance.initLocalNotifications();
+      await NotificationsService.instance.initFirebaseLazy(tier: profile.tier);
+    } finally {
+      if (!_readyCompleter.isCompleted) {
+        _readyCompleter.complete(state);
+      }
+    }
   }
 }
 
@@ -258,9 +268,14 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
 
     final active = state.where((m) => m.isActive && m.isDownloaded).firstOrNull;
     if (active != null) {
-      Future<void>.delayed(const Duration(milliseconds: 500), () {
-        ensureLoaded(active);
-      });
+      await ref
+          .read(deviceProfileProvider.notifier)
+          .waitUntilReady()
+          .timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => ref.read(deviceProfileProvider),
+          );
+      await ensureLoaded(active);
     }
   }
 
@@ -604,6 +619,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   final SentinelStreamParser _parser = SentinelStreamParser();
   final NGramLoopDetector _loopDetector = NGramLoopDetector();
   final AutoFixGuard _autoFixGuard = AutoFixGuard();
+  final Set<String> _appliedEditKeys = {};
 
   StreamSubscription<InferenceTokenEvent>? _tokenSub;
   StreamSubscription<Map<String, dynamic>>? _actionSub;
@@ -667,6 +683,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     _firstTokenMs = null;
     _parser.reset();
     _loopDetector.reset();
+    _appliedEditKeys.clear();
     _pendingBatch.clear();
     state = state.copyWith(
       isGenerating: isRunning,
@@ -802,6 +819,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       project.rootPath,
     );
     _autoFixGuard.reset();
+    _appliedEditKeys.clear();
 
     state = state.copyWith(
       projects: projects,
@@ -998,6 +1016,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
     _parser.reset();
     _loopDetector.reset();
+    _appliedEditKeys.clear();
     _pendingBatch.clear();
     _latestSeq = 0;
     _firstTokenMs = null;
@@ -1116,7 +1135,11 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         final mode = state.messages[idx].writtenFiles.isNotEmpty
             ? AssistantMode.builder
             : state.assistantMode;
-        await sendPrompt(candidate.content, overrideMode: mode);
+        await sendPrompt(
+          candidate.content,
+          overrideMode: mode,
+          framework: state.activeProject?.framework,
+        );
         return;
       }
     }
@@ -1172,7 +1195,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     for (final entry in snapshot.files.entries) {
       if (entry.value.op == ParsedFileOp.writeWhole) {
         updatedFiles[entry.key] = entry.value.content;
-      } else if (entry.value.isComplete) {
+      } else if (entry.value.isComplete && _appliedEditKeys.add(entry.key)) {
         final orig = updatedFiles[entry.key] ?? '';
         final patched = SentinelStreamParser.applyUniqueSearchReplace(
           original: orig,
@@ -1353,8 +1376,13 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         for (final m in finalMessages.where((m) => m.id == msgId)) {
           await AppDatabase.instance.upsertMessage(m);
         }
+        final touchedProject = project.copyWith(updatedAt: DateTime.now());
+        await AppDatabase.instance.upsertProject(touchedProject);
+        final refreshedProjects = await AppDatabase.instance.listProjects();
 
         state = state.copyWith(
+          projects: refreshedProjects,
+          activeProject: touchedProject,
           messages: finalMessages,
           files: workingFiles,
           activeFilePath: activePath,

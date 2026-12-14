@@ -16,7 +16,7 @@ class AppDatabase {
     final dbPath = p.join(docsDir.path, 'nimo_ai.db');
     _db = await openDatabase(
       dbPath,
-      version: 4,
+      version: 5,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -110,6 +110,13 @@ class AppDatabase {
         is_read INTEGER NOT NULL DEFAULT 0
       )
     ''');
+
+    await db.execute(
+      'CREATE INDEX idx_messages_project_created ON messages (project_id, created_at)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_checkpoints_project_file_created ON checkpoints (project_id, file_path, created_at)',
+    );
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -148,6 +155,16 @@ class AppDatabase {
           'ALTER TABLE projects ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0',
         );
       } catch (_) {}
+    }
+    if (oldVersion < 5) {
+      for (final sql in const [
+        'CREATE INDEX IF NOT EXISTS idx_messages_project_created ON messages (project_id, created_at)',
+        'CREATE INDEX IF NOT EXISTS idx_checkpoints_project_file_created ON checkpoints (project_id, file_path, created_at)',
+      ]) {
+        try {
+          await db.execute(sql);
+        } catch (_) {}
+      }
     }
   }
 
@@ -223,20 +240,20 @@ class AppDatabase {
       'created_at': cp.createdAt.millisecondsSinceEpoch,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
 
-    // Cap per-project checkpoints to last 40 records (~20 turns)
-    final all = await db.query(
-      'checkpoints',
-      columns: ['id'],
-      where: 'project_id = ?',
-      whereArgs: [cp.projectId],
-      orderBy: 'created_at DESC',
+    // Cap per-project checkpoints to last 40 records (~20 turns) in a single SQL statement
+    await db.rawDelete(
+      '''
+      DELETE FROM checkpoints
+      WHERE project_id = ?
+        AND id NOT IN (
+          SELECT id FROM checkpoints
+          WHERE project_id = ?
+          ORDER BY created_at DESC
+          LIMIT 40
+        )
+      ''',
+      [cp.projectId, cp.projectId],
     );
-    if (all.length > 40) {
-      final staleIds = all.skip(40).map((r) => r['id'] as String).toList();
-      for (final id in staleIds) {
-        await db.delete('checkpoints', where: 'id = ?', whereArgs: [id]);
-      }
-    }
   }
 
   Future<FileCheckpoint?> popLatestCheckpointForFile({

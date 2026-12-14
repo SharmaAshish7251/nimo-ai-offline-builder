@@ -95,7 +95,6 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     final ws = ref.watch(workspaceProvider);
     final models = ref.watch(modelsProvider);
     final strings = ref.watch(stringsProvider);
-    final theme = ref.watch(themeProvider);
     final inbox = ref.watch(inboxProvider);
     final toast = ref.watch(toastProvider);
     final logEntries = ref.watch(logsProvider).value ?? const [];

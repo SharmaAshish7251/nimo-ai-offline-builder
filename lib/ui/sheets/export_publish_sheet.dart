@@ -291,10 +291,17 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
   }
 
   Future<void> _exportPackage(Project project, String format) async {
-    final authed = await _vault.authenticateIfRequired(
-      reason: 'Unlock signing to export ${format.toUpperCase()}',
-    );
-    if (!authed) return;
+    if (project.type != ProjectType.web ||
+        project.framework == 'react' ||
+        project.framework == 'next') {
+      ref
+          .read(toastProvider.notifier)
+          .show(
+            'APK/AAB packaging is for Static HTML/CSS/JS apps. Use Source Code (ZIP) or GitHub for ${project.framework}.',
+            kind: NimoToastKind.info,
+          );
+      return;
+    }
 
     final ws = ref.read(workspaceProvider);
     final issues = PreflightValidator.validate(
@@ -308,6 +315,11 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
           .show(issues.first.message, kind: NimoToastKind.error);
       return;
     }
+
+    final authed = await _vault.authenticateIfRequired(
+      reason: 'Unlock signing to export ${format.toUpperCase()}',
+    );
+    if (!authed) return;
 
     setState(() {
       _busy = true;
@@ -387,8 +399,8 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
       ref
           .read(toastProvider.notifier)
           .show(
-            'Could not build $format: bundled base template is missing.',
-            kind: NimoToastKind.error,
+            'APK/AAB base template not bundled yet—use Source Code (ZIP), GitHub, or Vercel.',
+            kind: NimoToastKind.warning,
           );
     }
   }
