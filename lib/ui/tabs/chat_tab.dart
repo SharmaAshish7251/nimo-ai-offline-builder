@@ -24,6 +24,19 @@ class ChatTab extends ConsumerStatefulWidget {
   ConsumerState<ChatTab> createState() => _ChatTabState();
 }
 
+enum _BuilderFramework {
+  staticWeb('Static Web', 'html'),
+  react('React', 'react'),
+  next('Next.js', 'next'),
+  flutter('Flutter', 'flutter'),
+  kotlin('Kotlin / Android', 'kotlin');
+
+  const _BuilderFramework(this.label, this.value);
+
+  final String label;
+  final String value;
+}
+
 class _ChatTabState extends ConsumerState<ChatTab> {
   final TextEditingController _inputController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -84,9 +97,14 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     final text = _inputController.text.trim();
     if (text.isEmpty) return;
 
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    final workspace = ref.read(workspaceProvider);
+    final isBuilder = workspace.assistantMode == AssistantMode.builder;
+    if (isBuilder &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
       final prefs = await SharedPreferences.getInstance();
       if (!(prefs.getBool(_backgroundGuidanceSeenKey) ?? false)) {
+        if (!mounted) return;
         final choice = await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
@@ -126,11 +144,112 @@ class _ChatTabState extends ConsumerState<ChatTab> {
       }
     }
 
+    String? framework;
+    if (isBuilder &&
+        workspace.activeProject == null &&
+        !_mentionsFramework(text)) {
+      framework = await _showFrameworkPicker();
+      if (!mounted || framework == null) return;
+    }
+
     if (!mounted) return;
     HapticFeedback.lightImpact();
     _inputController.clear();
-    await ref.read(workspaceProvider.notifier).sendPrompt(text);
+    await ref
+        .read(workspaceProvider.notifier)
+        .sendPrompt(text, framework: framework);
     _scrollToBottom();
+  }
+
+  bool _mentionsFramework(String text) {
+    final lower = text.toLowerCase();
+    return lower.contains('flutter') ||
+        lower.contains('dart') ||
+        lower.contains('react') ||
+        lower.contains('next.js') ||
+        lower.contains('nextjs') ||
+        lower.contains('kotlin') ||
+        lower.contains('jetpack compose') ||
+        lower.contains('android xml');
+  }
+
+  Future<String?> _showFrameworkPicker() {
+    final scheme = Theme.of(context).colorScheme;
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        backgroundColor: scheme.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.45),
+          ),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'CHOOSE PROJECT TYPE',
+                  style: Theme.of(dialogContext).textTheme.labelSmall?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'How should Nimo build it?',
+                  style: Theme.of(dialogContext).textTheme.headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Choose a source project. React and Next.js files can be edited here; their local runtime is not bundled yet.',
+                  style: Theme.of(dialogContext).textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                ..._BuilderFramework.values.map(
+                  (choice) => Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: () =>
+                            Navigator.of(dialogContext).pop(choice.value),
+                        style: OutlinedButton.styleFrom(
+                          alignment: Alignment.centerLeft,
+                          minimumSize: const Size.fromHeight(48),
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: Text(choice.label),
+                      ),
+                    ),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _scrollToBottom() {

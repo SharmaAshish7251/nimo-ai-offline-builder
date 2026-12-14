@@ -300,6 +300,7 @@ class _ExportPublishContentState extends ConsumerState<_ExportPublishContent> {
     final issues = PreflightValidator.validate(
       projectType: project.type,
       files: ws.files,
+      framework: project.framework,
     ).where((i) => i.isError).toList();
     if (issues.isNotEmpty) {
       ref

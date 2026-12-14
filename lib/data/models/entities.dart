@@ -1,4 +1,4 @@
-enum ProjectType { web, androidNative, chatOnly }
+enum ProjectType { web, androidNative, flutter, chatOnly }
 
 enum MessageStatus { streaming, complete, stopped, error }
 

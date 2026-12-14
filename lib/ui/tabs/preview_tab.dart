@@ -72,6 +72,25 @@ class _PreviewTabState extends ConsumerState<PreviewTab> {
       );
     }
 
+    if (project.framework == 'react' || project.framework == 'next') {
+      return _SourceOnlyPreviewView(
+        title:
+            '${project.framework == 'react' ? 'React' : 'Next.js'} source project',
+        message:
+            'The source files are ready in Code. Install the framework runtime and dependencies to run this project.',
+        onOpenCode: () => ref.read(workspaceProvider.notifier).selectTab(1),
+      );
+    }
+
+    if (project.type == ProjectType.flutter) {
+      return _SourceOnlyPreviewView(
+        title: 'Flutter source project',
+        message:
+            'Files are ready in Code. A Flutter SDK is required to run or build this project.',
+        onOpenCode: () => ref.read(workspaceProvider.notifier).selectTab(1),
+      );
+    }
+
     // Trigger reload when project files update (unless 4 GB streaming is active)
     final canReload =
         !(profile.tier == DeviceRamTier.low4Gb && ws.isGenerating);
@@ -127,8 +146,9 @@ class _PreviewTabState extends ConsumerState<PreviewTab> {
                       projectId: project.id,
                       projectRoot: project.rootPath,
                       request: request,
-                      carryOverAccentHex:
-                          ws.matchThemeOnPreview ? theme.accentHex : null,
+                      carryOverAccentHex: ws.matchThemeOnPreview
+                          ? theme.accentHex
+                          : null,
                     );
                   },
                   shouldOverrideUrlLoading: (controller, navAction) async {
@@ -271,10 +291,12 @@ class _PreviewTabState extends ConsumerState<PreviewTab> {
         if (snippet.isNotEmpty) {
           ref.read(workspaceProvider.notifier).toggleTapToEdit();
           ref.read(workspaceProvider.notifier).selectTab(0);
-          ref.read(toastProvider.notifier).show(
-            'Selected element — describe your change in Chat',
-            kind: NimoToastKind.info,
-          );
+          ref
+              .read(toastProvider.notifier)
+              .show(
+                'Selected element — describe your change in Chat',
+                kind: NimoToastKind.info,
+              );
           ref
               .read(workspaceProvider.notifier)
               .sendPrompt('Update this selected UI element:\n$snippet');
@@ -318,10 +340,9 @@ class _PreviewTabState extends ConsumerState<PreviewTab> {
           source: 'localStorage.clear(); sessionStorage.clear();',
         );
         await _reloadPreview();
-        ref.read(toastProvider.notifier).show(
-          'Cleared app storage',
-          kind: NimoToastKind.success,
-        );
+        ref
+            .read(toastProvider.notifier)
+            .show('Cleared app storage', kind: NimoToastKind.success);
       case 'open_browser':
         final uri = await WebPreviewService.instance
             .startTemporaryBrowserServer(projectRoot: project.rootPath);
@@ -493,6 +514,70 @@ class _NativeAndroidPreviewView extends StatelessWidget {
                   label: const Text('Export & Build App'),
                 ),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceOnlyPreviewView extends StatelessWidget {
+  const _SourceOnlyPreviewView({
+    required this.title,
+    required this.message,
+    required this.onOpenCode,
+  });
+
+  final String title;
+  final String message;
+  final VoidCallback onOpenCode;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircleAvatar(
+                    radius: 28,
+                    backgroundColor: scheme.primaryContainer,
+                    child: FaIcon(
+                      FontAwesomeIcons.fileCode,
+                      size: 24,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: onOpenCode,
+                    icon: const FaIcon(FontAwesomeIcons.code, size: 14),
+                    label: const Text('Open Code'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

@@ -67,23 +67,60 @@ const x = 2;
       },
     );
 
-    test(
-      'recovers a single fenced web file when sentinel tags are omitted',
-      () {
-        final recovered = SentinelStreamParser.recoverSingleWebCodeFence(
-          'Here is the app:\n```html\n<html><body>Todos</body></html>\n```',
-        );
+    test('recovers fenced project files when sentinel tags are omitted', () {
+      final recovered = SentinelStreamParser.recoverCodeFences(
+        'Here is the app:\n```html\n<html><body>Todos</body></html>\n```\n```css\nbody { color: navy; }\n```',
+        framework: 'html',
+      );
 
-        expect(recovered?.path, 'index.html');
-        expect(recovered?.content, '<html><body>Todos</body></html>');
-        expect(
-          SentinelStreamParser.recoverSingleWebCodeFence(
-            '```html\n<a></a>```\n```css\nbody {}```',
-          ),
-          isNull,
-        );
-      },
-    );
+      expect(recovered['index.html'], '<html><body>Todos</body></html>');
+      expect(recovered['style.css'], 'body { color: navy; }');
+    });
+
+    test('maps Flutter fenced files to a standard project structure', () {
+      final recovered = SentinelStreamParser.recoverCodeFences(
+        '```yaml\nname: todo_app\n```\n```dart\nvoid main() {}\n```\n```markdown\n# Todo app\n```',
+        framework: 'flutter',
+      );
+
+      expect(recovered['pubspec.yaml'], 'name: todo_app');
+      expect(recovered['lib/main.dart'], 'void main() {}');
+      expect(recovered['README.md'], '# Todo app');
+    });
+
+    test('requires Flutter entrypoint, manifest, and README', () {
+      final issues = PreflightValidator.validate(
+        projectType: ProjectType.flutter,
+        files: {'lib/main.dart': 'void main() {}'},
+      );
+
+      expect(
+        issues.map((issue) => issue.filePath),
+        containsAll(['pubspec.yaml', 'README.md']),
+      );
+    });
+
+    test('validates React and Next project structure', () {
+      final reactIssues = PreflightValidator.validate(
+        projectType: ProjectType.web,
+        framework: 'react',
+        files: {'src/App.jsx': 'export default function App() {}'},
+      );
+      final nextIssues = PreflightValidator.validate(
+        projectType: ProjectType.web,
+        framework: 'next',
+        files: {'app/page.tsx': 'export default function Page() {}'},
+      );
+
+      expect(
+        reactIssues.map((issue) => issue.filePath),
+        containsAll(['package.json', 'README.md']),
+      );
+      expect(
+        nextIssues.map((issue) => issue.filePath),
+        containsAll(['package.json', 'README.md']),
+      );
+    });
   });
 
   group('NGramLoopDetector & AutoFixGuard', () {

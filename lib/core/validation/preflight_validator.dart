@@ -18,6 +18,7 @@ class PreflightValidator {
   static List<ValidationIssue> validate({
     required ProjectType projectType,
     required Map<String, String> files,
+    String? framework,
   }) {
     final issues = <ValidationIssue>[];
     if (files.isEmpty) {
@@ -31,11 +32,56 @@ class PreflightValidator {
     }
 
     if (projectType == ProjectType.web) {
-      if (!files.containsKey('index.html')) {
+      if (framework == 'react') {
+        if (!files.containsKey('package.json')) {
+          issues.add(
+            const ValidationIssue(
+              filePath: 'package.json',
+              message: 'Missing React package manifest package.json.',
+            ),
+          );
+        }
+        if (!files.containsKey('src/App.jsx') &&
+            !files.containsKey('src/App.tsx')) {
+          issues.add(
+            const ValidationIssue(
+              filePath: 'src/App.jsx',
+              message: 'Missing React entry component.',
+            ),
+          );
+        }
+      } else if (framework == 'next') {
+        if (!files.containsKey('package.json')) {
+          issues.add(
+            const ValidationIssue(
+              filePath: 'package.json',
+              message: 'Missing Next.js package manifest package.json.',
+            ),
+          );
+        }
+        if (!files.containsKey('app/page.tsx') &&
+            !files.containsKey('app/page.jsx')) {
+          issues.add(
+            const ValidationIssue(
+              filePath: 'app/page.tsx',
+              message: 'Missing Next.js page entry.',
+            ),
+          );
+        }
+      } else if (!files.containsKey('index.html')) {
         issues.add(
           const ValidationIssue(
             filePath: 'index.html',
             message: 'Missing entry point index.html.',
+          ),
+        );
+      }
+
+      if (!files.containsKey('README.md')) {
+        issues.add(
+          const ValidationIssue(
+            filePath: 'README.md',
+            message: 'Missing project setup instructions in README.md.',
           ),
         );
       }
@@ -50,6 +96,31 @@ class PreflightValidator {
       }
     } else if (projectType == ProjectType.androidNative) {
       _validateAndroidNative(files, issues);
+    } else if (projectType == ProjectType.flutter) {
+      if (!files.containsKey('pubspec.yaml')) {
+        issues.add(
+          const ValidationIssue(
+            filePath: 'pubspec.yaml',
+            message: 'Missing Flutter package manifest pubspec.yaml.',
+          ),
+        );
+      }
+      if (!files.containsKey('lib/main.dart')) {
+        issues.add(
+          const ValidationIssue(
+            filePath: 'lib/main.dart',
+            message: 'Missing Flutter entry point lib/main.dart.',
+          ),
+        );
+      }
+      if (!files.containsKey('README.md')) {
+        issues.add(
+          const ValidationIssue(
+            filePath: 'README.md',
+            message: 'Missing project setup instructions in README.md.',
+          ),
+        );
+      }
     }
 
     return issues;

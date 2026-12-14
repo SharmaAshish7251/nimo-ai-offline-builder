@@ -110,28 +110,40 @@ class SentinelStreamParser {
     );
   }
 
-  static ({String path, String content})? recoverSingleWebCodeFence(
-    String raw,
-  ) {
+  static Map<String, String> recoverCodeFences(
+    String raw, {
+    required String framework,
+  }) {
     final matches = RegExp(
-      r'```(html?|css|javascript|js)\s*\r?\n([\s\S]*?)```',
+      r'```(html?|css|javascript|js|jsx|tsx|typescript|ts|json|dart|yaml|md|markdown)\s*\r?\n([\s\S]*?)```',
       caseSensitive: false,
     ).allMatches(raw).toList();
-    if (matches.length != 1) return null;
+    final files = <String, String>{};
 
-    final match = matches.single;
-    final language = match.group(1)!.toLowerCase();
-    final path = switch (language) {
-      'html' || 'htm' => 'index.html',
-      'css' => 'style.css',
-      'javascript' || 'js' => 'app.js',
-      _ => null,
-    };
-    if (path == null) return null;
+    for (final match in matches) {
+      final language = match.group(1)!.toLowerCase();
+      final path = switch (language) {
+        'html' || 'htm' => 'index.html',
+        'css' => 'style.css',
+        'javascript' || 'js' => 'app.js',
+        'jsx' => framework == 'react' ? 'src/App.jsx' : 'app/page.jsx',
+        'tsx' => framework == 'next' ? 'app/page.tsx' : 'src/App.tsx',
+        'typescript' ||
+        'ts' => framework == 'next' ? 'app/page.tsx' : 'src/App.tsx',
+        'json' => 'package.json',
+        'dart' => 'lib/main.dart',
+        'yaml' => framework == 'flutter' ? 'pubspec.yaml' : 'config.yaml',
+        'md' || 'markdown' => 'README.md',
+        _ => null,
+      };
+      if (path == null) continue;
 
-    final content = _trimOuterNewlines(match.group(2)!);
-    if (content.trim().isEmpty) return null;
-    return (path: path, content: content);
+      final content = _trimOuterNewlines(match.group(2)!);
+      if (content.trim().isNotEmpty) {
+        files[path] = content;
+      }
+    }
+    return files;
   }
 
   /// Applies a `<nimo_edit>` block formatted with `<<<<<<< SEARCH`, `=======`, `>>>>>>> REPLACE`.
