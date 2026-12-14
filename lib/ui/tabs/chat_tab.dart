@@ -25,7 +25,7 @@ class ChatTab extends ConsumerStatefulWidget {
 }
 
 enum _BuilderFramework {
-  staticWeb('Static Web', 'html'),
+  staticWeb('Static HTML, CSS & JS (Recommended)', 'html'),
   react('React', 'react'),
   next('Next.js', 'next'),
   flutter('Flutter', 'flutter'),
@@ -43,6 +43,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   final SpeechToText _speech = SpeechToText();
   bool _isListening = false;
   static const _backgroundGuidanceSeenKey = 'nimo_background_guidance_seen';
+  static const _mediaPermissionAskedKey = 'nimo_media_permission_asked';
 
   @override
   void dispose() {
@@ -96,57 +97,28 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   Future<void> _submit() async {
     final text = _inputController.text.trim();
     if (text.isEmpty) return;
+    await _dispatchPrompt(text, clearInput: true);
+  }
 
+  Future<void> _dispatchPrompt(
+    String text, {
+    AssistantMode? overrideMode,
+    bool clearInput = false,
+  }) async {
     final workspace = ref.read(workspaceProvider);
-    final isBuilder = workspace.assistantMode == AssistantMode.builder;
+    final mode = overrideMode ?? workspace.assistantMode;
+    final isBuilder = mode == AssistantMode.builder;
+
     if (isBuilder &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android) {
-      final prefs = await SharedPreferences.getInstance();
-      if (!(prefs.getBool(_backgroundGuidanceSeenKey) ?? false)) {
-        if (!mounted) return;
-        final choice = await showDialog<bool>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('Keep generation running in the background?'),
-            content: const Text(
-              'Android or your phone’s battery manager may stop long tasks '
-              'when Nimo AI is in the background. You can open app settings '
-              'and allow unrestricted battery use. You can also continue '
-              'without changing settings.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('Continue anyway'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('Open app settings'),
-              ),
-            ],
-          ),
-        );
-        await prefs.setBool(_backgroundGuidanceSeenKey, true);
-        if (!mounted) return;
-        if (choice == true) {
-          final opened = await NativeBridge.instance
-              .openAppBackgroundSettings();
-          if (!opened && mounted) {
-            ref
-                .read(toastProvider.notifier)
-                .show(
-                  'Could not open system app settings.',
-                  kind: NimoToastKind.warning,
-                );
-          }
-        }
-      }
+      await _ensureBuilderPermissions();
+      if (!mounted) return;
     }
 
     String? framework;
     if (isBuilder &&
-        workspace.activeProject == null &&
+        (workspace.activeProject == null || workspace.files.isEmpty) &&
         !_mentionsFramework(text)) {
       framework = await _showFrameworkPicker();
       if (!mounted || framework == null) return;
@@ -154,11 +126,89 @@ class _ChatTabState extends ConsumerState<ChatTab> {
 
     if (!mounted) return;
     HapticFeedback.lightImpact();
-    _inputController.clear();
+    if (clearInput) {
+      _inputController.clear();
+    }
     await ref
         .read(workspaceProvider.notifier)
-        .sendPrompt(text, framework: framework);
+        .sendPrompt(text, overrideMode: mode, framework: framework);
     _scrollToBottom();
+  }
+
+  Future<void> _ensureBuilderPermissions() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    final hasMedia = await NativeBridge.instance.checkMediaStoragePermission();
+    final askedMedia = prefs.getBool(_mediaPermissionAskedKey) ?? false;
+    if (!hasMedia && !askedMedia && mounted) {
+      final allowMedia = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Allow media & file access?'),
+          content: const Text(
+            'Nimo AI saves your generated app files and README.md into '
+            'Documents/NimoAI so you can view, copy, and use them anywhere. '
+            'Grant media & storage permission before writing project files.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Allow access'),
+            ),
+          ],
+        ),
+      );
+      await prefs.setBool(_mediaPermissionAskedKey, true);
+      if (allowMedia == true) {
+        await NativeBridge.instance.requestMediaStoragePermission();
+      }
+      if (!mounted) return;
+    }
+
+    final batteryIgnored =
+        await NativeBridge.instance.checkBatteryOptimization();
+    final seenBattery = prefs.getBool(_backgroundGuidanceSeenKey) ?? false;
+    if (!batteryIgnored && !seenBattery && mounted) {
+      final choice = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Keep generation running in the background?'),
+          content: const Text(
+            'Android battery optimization can pause local AI file generation '
+            'when the screen turns off or you switch apps. Allow unrestricted '
+            'battery use so Nimo AI finishes building your project reliably.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Continue anyway'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Allow unrestricted'),
+            ),
+          ],
+        ),
+      );
+      await prefs.setBool(_backgroundGuidanceSeenKey, true);
+      if (!mounted) return;
+      if (choice == true) {
+        final opened = await NativeBridge.instance
+            .requestIgnoreBatteryOptimizations();
+        if (!opened && mounted) {
+          ref
+              .read(toastProvider.notifier)
+              .show(
+                'Could not open battery optimization settings.',
+                kind: NimoToastKind.warning,
+              );
+        }
+      }
+    }
   }
 
   bool _mentionsFramework(String text) {
@@ -168,6 +218,9 @@ class _ChatTabState extends ConsumerState<ChatTab> {
         lower.contains('react') ||
         lower.contains('next.js') ||
         lower.contains('nextjs') ||
+        lower.contains('next js') ||
+        lower.contains('static html') ||
+        lower.contains('html, css') ||
         lower.contains('kotlin') ||
         lower.contains('jetpack compose') ||
         lower.contains('android xml');
@@ -210,7 +263,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Choose a source project. React and Next.js files can be edited here; their local runtime is not bundled yet.',
+                  'Static HTML, CSS & JS runs live in Preview right away. React, Next.js, Flutter, and Kotlin generate full project folders in Documents/NimoAI with README.md.',
                   style: Theme.of(dialogContext).textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -285,11 +338,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                       ref.read(workspaceProvider.notifier).launchStarterApp(s);
                     },
                     onQuickPrompt: (prompt, mode) {
-                      HapticFeedback.lightImpact();
-                      ref
-                          .read(workspaceProvider.notifier)
-                          .sendPrompt(prompt, overrideMode: mode);
-                      _scrollToBottom();
+                      _dispatchPrompt(prompt, overrideMode: mode);
                     },
                   )
                 : ListView.builder(

@@ -88,6 +88,19 @@ const x = 2;
       expect(recovered['README.md'], '# Todo app');
     });
 
+    test('recovers explicit path hints and unclosed trailing fences', () {
+      final recovered = SentinelStreamParser.recoverCodeFences(
+        '1. **lib/main.dart**\n```dart\nvoid main() {}\n```\n'
+        '2. **lib/screens/home_screen.dart**\n```dart\nclass HomeScreen {}\n```\n'
+        '3. **styles.css**\n```css\nbody { margin: 0; }',
+        framework: 'html',
+      );
+
+      expect(recovered['lib/main.dart'], 'void main() {}');
+      expect(recovered['lib/screens/home_screen.dart'], 'class HomeScreen {}');
+      expect(recovered['styles.css'], 'body { margin: 0; }');
+    });
+
     test('requires Flutter entrypoint, manifest, and README', () {
       final issues = PreflightValidator.validate(
         projectType: ProjectType.flutter,
@@ -97,6 +110,22 @@ const x = 2;
       expect(
         issues.map((issue) => issue.filePath),
         containsAll(['pubspec.yaml', 'README.md']),
+      );
+    });
+
+    test('flags missing internal Flutter package imports', () {
+      final issues = PreflightValidator.validate(
+        projectType: ProjectType.flutter,
+        files: {
+          'pubspec.yaml': 'name: habit_app\n',
+          'lib/main.dart': "import 'package:habit_app/app.dart';\nvoid main() {}",
+          'README.md': '# Habit App\n',
+        },
+      );
+
+      expect(
+        issues.any((i) => i.message.contains('lib/app.dart')),
+        isTrue,
       );
     });
 

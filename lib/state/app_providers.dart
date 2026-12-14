@@ -959,6 +959,18 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         updatedAt: now,
       );
       await AppDatabase.instance.upsertProject(project);
+    } else if (isBuilder &&
+        project != null &&
+        state.files.isEmpty &&
+        framework != null &&
+        framework != project.framework) {
+      project = project.copyWith(
+        name: project.name == 'New App' ? _deriveTitle(text) : project.name,
+        type: _projectTypeForFramework(framework),
+        framework: framework,
+        updatedAt: DateTime.now(),
+      );
+      await AppDatabase.instance.upsertProject(project);
     }
 
     final conversationId = project?.id ?? '__nimo_chat__';
@@ -1233,39 +1245,61 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       }
 
       if (project != null && msgId != null) {
-        final files = Map<String, String>.from(state.files);
-        files.putIfAbsent('README.md', () => _buildReadme(project));
+        var workingFiles = Map<String, String>.from(state.files);
+        var activePath = state.activeFilePath;
         final assistantMessage = state.messages
             .where((message) => message.id == msgId)
             .firstOrNull;
-        if (assistantMessage != null && assistantMessage.writtenFiles.isEmpty) {
+        var writtenFiles = List<String>.from(
+          assistantMessage?.writtenFiles ?? const [],
+        );
+
+        var recoveredCode = false;
+        if (assistantMessage != null && writtenFiles.isEmpty) {
           final recovered = SentinelStreamParser.recoverCodeFences(
             assistantMessage.content,
             framework: project.framework,
           );
           if (recovered.isNotEmpty) {
-            final updatedMessages = state.messages.map((message) {
-              if (message.id != msgId) return message;
-              return message.copyWith(
-                content: 'Created ${recovered.length} project files.',
-                writtenFiles: recovered.keys.toList(),
-              );
-            }).toList();
-            state = state.copyWith(
-              messages: updatedMessages,
-              files: {...files, ...recovered},
-              activeFilePath: recovered.keys.contains('index.html')
-                  ? 'index.html'
-                  : recovered.keys.first,
-            );
-          } else {
-            state = state.copyWith(files: files);
+            recoveredCode = true;
+            workingFiles = {...workingFiles, ...recovered};
+            writtenFiles = recovered.keys.toList();
           }
-        } else {
-          state = state.copyWith(files: files);
         }
 
-        for (final entry in state.files.entries) {
+        // Ensure Flutter projects always have valid package manifest & lint config
+        // if Dart files were generated without them.
+        if (project.type == ProjectType.flutter &&
+            workingFiles.keys.any((k) => k.endsWith('.dart'))) {
+          final pkgSlug = PromptBuilder.toDartPackageName(project.name);
+          workingFiles.putIfAbsent(
+            'pubspec.yaml',
+            () => _buildDefaultFlutterPubspec(pkgSlug, project.name),
+          );
+          workingFiles.putIfAbsent(
+            'analysis_options.yaml',
+            () => 'include: package:flutter_lints/flutter.yaml\n',
+          );
+          if (!writtenFiles.contains('pubspec.yaml')) {
+            writtenFiles.add('pubspec.yaml');
+          }
+        }
+
+        final existingReadme = workingFiles['README.md']?.trim() ?? '';
+        if (existingReadme.length < 80) {
+          workingFiles['README.md'] = _buildReadme(project, workingFiles);
+          if (!writtenFiles.contains('README.md')) {
+            writtenFiles.add('README.md');
+          }
+        }
+
+        activePath = _pickPreferredActiveFile(
+          workingFiles,
+          current: activePath,
+          framework: project.framework,
+        );
+
+        for (final entry in workingFiles.entries) {
           await ProjectWorkspace.instance.writeSafeProjectFile(
             projectId: project.id,
             projectRoot: project.rootPath,
@@ -1275,18 +1309,32 @@ class WorkspaceController extends Notifier<WorkspaceState> {
           );
         }
 
+        await ProjectWorkspace.instance.syncProjectToDocuments(
+          project: project,
+          files: workingFiles,
+        );
+
         // Run fast pre-flight static check
         final issues = PreflightValidator.validate(
           projectType: project.type,
-          files: state.files,
+          files: workingFiles,
           framework: project.framework,
         );
         final firstError = issues.where((i) => i.isError).firstOrNull;
 
+        final docsSubfolder = ProjectWorkspace.instance.documentsFolderNameFor(
+          project,
+        );
         final finalMessages = state.messages.map((m) {
           if (m.id != msgId) return m;
+          final nextContent = error != null && m.content.isEmpty
+              ? error
+              : (recoveredCode && writtenFiles.isNotEmpty
+                    ? 'Created ${writtenFiles.length} project files in Documents/NimoAI/$docsSubfolder.'
+                    : m.content);
           return m.copyWith(
-            content: error != null && m.content.isEmpty ? error : m.content,
+            content: nextContent,
+            writtenFiles: writtenFiles,
             status: error != null
                 ? MessageStatus.error
                 : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
@@ -1308,8 +1356,11 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
         state = state.copyWith(
           messages: finalMessages,
+          files: workingFiles,
+          activeFilePath: activePath,
           isGenerating: false,
           clearStreamingFile: true,
+          hasUnreadCode: workingFiles.isNotEmpty && state.activeTab != 1,
           hasUnreadPreview: state.activeTab != 2,
           previewVersion: state.previewVersion + 1,
           previewError: firstError?.message,
@@ -1383,26 +1434,135 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     return raw.isEmpty ? 'New App' : raw;
   }
 
-  String _buildReadme(Project project) {
-    final runInstructions = switch (project.framework) {
-      'flutter' =>
-        '1. Install Flutter and Dart.\n2. Run `flutter pub get`.\n3. Run `flutter run`.',
-      'react' =>
-        '1. Install Node.js.\n2. Run `npm install`.\n3. Run `npm run dev`.',
-      'next' =>
-        '1. Install Node.js.\n2. Run `npm install`.\n3. Run `npm run dev`.',
-      'kotlin' =>
-        '1. Open this folder in Android Studio.\n2. Let Gradle sync.\n3. Run the app on an emulator or device.',
-      _ =>
-        '1. Open `index.html` in a browser, or serve this folder with a local static server.',
+  String? _pickPreferredActiveFile(
+    Map<String, String> files, {
+    String? current,
+    required String framework,
+  }) {
+    if (files.isEmpty) return null;
+    if (current != null && files.containsKey(current)) return current;
+    final candidates = switch (framework) {
+      'flutter' => ['lib/main.dart', 'lib/app.dart', 'pubspec.yaml'],
+      'react' => ['src/App.jsx', 'src/App.tsx', 'index.html', 'package.json'],
+      'next' => ['app/page.tsx', 'app/page.jsx', 'package.json'],
+      'kotlin' => ['app/src/main/java/com/nimo/app/MainActivity.kt'],
+      _ => ['index.html', 'style.css', 'styles.css', 'app.js'],
     };
-    return '# ${project.name}\n\n'
-        'Generated by Nimo AI.\n\n'
-        '## Run\n\n'
-        '$runInstructions\n\n'
-        '## Project files\n\n'
-        'The source files are stored in this project folder. '
-        'Edit them in Nimo AI Code or in your preferred editor.\n';
+    for (final path in candidates) {
+      if (files.containsKey(path)) return path;
+    }
+    return files.keys.first;
+  }
+
+  String _buildDefaultFlutterPubspec(String pkgSlug, String title) {
+    return '''name: $pkgSlug
+description: "$title — generated by Nimo AI."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+''';
+  }
+
+  String _buildReadme(Project project, Map<String, String> files) {
+    final sortedFiles = files.keys.where((k) => k != 'README.md').toList()
+      ..sort();
+    final fileList = sortedFiles.isEmpty
+        ? '- `README.md`'
+        : sortedFiles.map((f) => '- `$f`').join('\n');
+    final docsFolder = ProjectWorkspace.instance.documentsFolderNameFor(project);
+
+    final (stackLabel, prereqs, runInstructions, usageNotes) =
+        switch (project.framework) {
+          'flutter' => (
+            'Flutter / Dart (`package:${PromptBuilder.toDartPackageName(project.name)}`)',
+            '- Flutter SDK 3.x & Dart SDK\n- Android Studio / VS Code with Flutter extension (or connected device/emulator)',
+            '1. Open the project folder (`Documents/NimoAI/$docsFolder`).\n'
+                '2. Install packages:\n   ```bash\n   flutter pub get\n   ```\n'
+                '3. Run the app:\n   ```bash\n   flutter run\n   ```\n'
+                '4. Optional — run tests:\n   ```bash\n   flutter test\n   ```',
+            '- Edit Dart files directly in the **Code** tab or externally in your IDE.\n'
+                '- All internal imports use `package:${PromptBuilder.toDartPackageName(project.name)}/...`.',
+          ),
+          'react' => (
+            'React (Vite / Node.js)',
+            '- Node.js 18+ and npm',
+            '1. Open the project folder (`Documents/NimoAI/$docsFolder`).\n'
+                '2. Install dependencies:\n   ```bash\n   npm install\n   ```\n'
+                '3. Start the dev server:\n   ```bash\n   npm run dev\n   ```\n'
+                '4. Build for production:\n   ```bash\n   npm run build\n   ```',
+            '- Inspect and edit components in the **Code** tab.\n'
+                '- Export as ZIP from **Export App** to run locally with Node.js.',
+          ),
+          'next' => (
+            'Next.js (React / TypeScript)',
+            '- Node.js 18+ and npm',
+            '1. Open the project folder (`Documents/NimoAI/$docsFolder`).\n'
+                '2. Install dependencies:\n   ```bash\n   npm install\n   ```\n'
+                '3. Start the dev server:\n   ```bash\n   npm run dev\n   ```\n'
+                '4. Open `http://localhost:3000` in your browser.',
+            '- Inspect and edit pages/layouts in the **Code** tab.\n'
+                '- Export as ZIP from **Export App** to run with Next.js.',
+          ),
+          'kotlin' => (
+            'Android Native (Kotlin / Jetpack Compose)',
+            '- Android Studio (Ladybug or newer)\n- Android SDK 26+ & JDK 17',
+            '1. Open `Documents/NimoAI/$docsFolder` in Android Studio.\n'
+                '2. Allow Gradle sync to complete.\n'
+                '3. Click **Run** to launch on an emulator or Android device.',
+            '- Review Kotlin sources and Gradle dependencies in the **Code** tab.',
+          ),
+          _ => (
+            'Static Web (HTML, CSS & JavaScript)',
+            '- Any modern web browser (no build tools required)',
+            '1. **In Nimo AI:** Tap the **Preview** tab to run the app offline immediately.\n'
+                '2. **On your device/PC:** Open `Documents/NimoAI/$docsFolder/index.html` in a browser, or run a local static server:\n   ```bash\n   npx serve .\n   ```',
+            '- Use **Tap to Edit** in the Preview tab to visually tweak elements.\n'
+                '- Use **Export App** to package as an Android APK, AAB, or ZIP.',
+          ),
+        };
+
+    return '''# ${project.name}
+
+Generated locally on-device by **Nimo AI**.
+
+## Stack & Package
+
+- **Framework:** $stackLabel
+- **Package ID:** `${project.packageId}`
+- **Saved Location:** `Documents/NimoAI/$docsFolder`
+
+## Prerequisites
+
+$prereqs
+
+## Setup & Run
+
+$runInstructions
+
+## Project Structure
+
+$fileList
+- `README.md`
+
+## How to Use
+
+$usageNotes
+''';
   }
 
   String _inferFramework(String prompt) {

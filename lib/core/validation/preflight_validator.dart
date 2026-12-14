@@ -121,6 +121,7 @@ class PreflightValidator {
           ),
         );
       }
+      _validateFlutterPackageImports(files, issues);
     }
 
     return issues;
@@ -258,6 +259,40 @@ class PreflightValidator {
               ),
             );
           }
+        }
+      }
+    }
+  }
+
+  static void _validateFlutterPackageImports(
+    Map<String, String> files,
+    List<ValidationIssue> issues,
+  ) {
+    final pubspec = files['pubspec.yaml'];
+    if (pubspec == null) return;
+
+    final nameMatch = RegExp(
+      r'^\s*name\s*:\s*([a-zA-Z0-9_]+)',
+      multiLine: true,
+    ).firstMatch(pubspec);
+    final packageName = nameMatch?.group(1);
+    if (packageName == null || packageName.isEmpty) return;
+
+    final importRegex = RegExp(
+      'import\\s+[\'"]package:$packageName/([^\'"]+)[\'"]',
+    );
+    for (final entry in files.entries) {
+      if (!entry.key.endsWith('.dart')) continue;
+      for (final match in importRegex.allMatches(entry.value)) {
+        final rel = 'lib/${match.group(1)!}';
+        if (!files.containsKey(rel)) {
+          issues.add(
+            ValidationIssue(
+              filePath: entry.key,
+              message: 'Missing imported Flutter file "$rel".',
+              isError: false,
+            ),
+          );
         }
       }
     }

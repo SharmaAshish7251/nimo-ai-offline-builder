@@ -34,6 +34,12 @@ class SymbolIndexer {
       for (final m in RegExp(r'\b(?:function|class|const)\s+([A-Za-z_][A-Za-z0-9_]*)').allMatches(content)) {
         out.add(m.group(1)!);
       }
+    } else if (lower.endsWith('.dart')) {
+      for (final m in RegExp(
+        r'\b(?:class|enum|mixin|extension)\s+([A-Za-z_][A-Za-z0-9_]*)',
+      ).allMatches(content)) {
+        out.add(m.group(1)!);
+      }
     } else if (lower.endsWith('.kt') || lower.endsWith('.java')) {
       for (final m in RegExp(r'\b(?:class|interface|object|fun)\s+([A-Za-z_][A-Za-z0-9_]*)').allMatches(content)) {
         out.add(m.group(1)!);

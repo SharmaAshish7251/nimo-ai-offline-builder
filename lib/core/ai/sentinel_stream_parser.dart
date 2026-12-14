@@ -50,7 +50,7 @@ class SentinelStreamParser {
 
     var cursor = 0;
     final openTagRegex = RegExp(
-      r'<(nimo_file|nimo_edit)\s+path="([^"]+)"\s*>',
+      r'''<(nimo_file|nimo_edit)\s+path=(?:"([^"]+)"|'([^']+)')\s*>''',
       caseSensitive: false,
     );
 
@@ -67,7 +67,11 @@ class SentinelStreamParser {
       }
 
       final tagName = match.group(1)!.toLowerCase();
-      final filePath = match.group(2)!.trim();
+      final filePath = (match.group(2) ?? match.group(3) ?? '').trim();
+      if (filePath.isEmpty) {
+        cursor += match.end;
+        continue;
+      }
       final bodyStart = cursor + match.end;
       final closeTag = '</$tagName>';
       final closeIndex = raw.indexOf(closeTag, bodyStart);
@@ -114,36 +118,169 @@ class SentinelStreamParser {
     String raw, {
     required String framework,
   }) {
-    final matches = RegExp(
-      r'```(html?|css|javascript|js|jsx|tsx|typescript|ts|json|dart|yaml|md|markdown)\s*\r?\n([\s\S]*?)```',
+    final closedRegex = RegExp(
+      r'```([a-zA-Z0-9_+-]*)\s*\r?\n([\s\S]*?)```',
       caseSensitive: false,
-    ).allMatches(raw).toList();
+    );
+    final matches = closedRegex.allMatches(raw).toList();
     final files = <String, String>{};
+    var lastEnd = 0;
 
     for (final match in matches) {
-      final language = match.group(1)!.toLowerCase();
-      final path = switch (language) {
-        'html' || 'htm' => 'index.html',
-        'css' => 'style.css',
-        'javascript' || 'js' => 'app.js',
-        'jsx' => framework == 'react' ? 'src/App.jsx' : 'app/page.jsx',
-        'tsx' => framework == 'next' ? 'app/page.tsx' : 'src/App.tsx',
-        'typescript' ||
-        'ts' => framework == 'next' ? 'app/page.tsx' : 'src/App.tsx',
-        'json' => 'package.json',
-        'dart' => 'lib/main.dart',
-        'yaml' => framework == 'flutter' ? 'pubspec.yaml' : 'config.yaml',
-        'md' || 'markdown' => 'README.md',
-        _ => null,
-      };
-      if (path == null) continue;
+      final language = (match.group(1) ?? '').toLowerCase();
+      final body = _trimOuterNewlines(match.group(2)!);
+      final preceding = raw.substring(lastEnd, match.start);
+      lastEnd = match.end;
+      _assignRecoveredFence(
+        files: files,
+        language: language,
+        body: body,
+        precedingText: preceding,
+        framework: framework,
+      );
+    }
 
-      final content = _trimOuterNewlines(match.group(2)!);
-      if (content.trim().isNotEmpty) {
-        files[path] = content;
+    // Recover a trailing unclosed code fence if generation stopped at maxTokens.
+    if (lastEnd < raw.length) {
+      final tail = raw.substring(lastEnd);
+      final openMatch = RegExp(
+        r'```([a-zA-Z0-9_+-]*)\s*\r?\n([\s\S]+)$',
+        caseSensitive: false,
+      ).firstMatch(tail);
+      if (openMatch != null) {
+        final language = (openMatch.group(1) ?? '').toLowerCase();
+        final body = _trimOuterNewlines(openMatch.group(2)!);
+        if (body.trim().length >= 12) {
+          final preceding = tail.substring(0, openMatch.start);
+          _assignRecoveredFence(
+            files: files,
+            language: language,
+            body: body,
+            precedingText: preceding,
+            framework: framework,
+          );
+        }
       }
     }
+
     return files;
+  }
+
+  static void _assignRecoveredFence({
+    required Map<String, String> files,
+    required String language,
+    required String body,
+    required String precedingText,
+    required String framework,
+  }) {
+    if (body.trim().isEmpty) return;
+
+    final hintedPath = _extractPathHint(precedingText, body);
+    final path =
+        hintedPath ?? _defaultPathForLanguage(language, body, framework, files);
+    if (path == null) return;
+
+    files[path] = body;
+  }
+
+  static String? _extractPathHint(String precedingText, String body) {
+    final pathPattern = RegExp(
+      r'([a-zA-Z0-9_./-]+\.(?:html?|css|js|jsx|ts|tsx|json|dart|ya?ml|md|markdown|kt|java|xml|kts|gradle))',
+      caseSensitive: false,
+    );
+
+    // Check first line of code block for explicit comment like `// lib/app.dart`
+    final firstLine = body.split('\n').first.trim();
+    if (firstLine.startsWith('//') ||
+        firstLine.startsWith('#') ||
+        firstLine.startsWith('/*') ||
+        firstLine.startsWith('<!--')) {
+      final m = pathPattern.firstMatch(firstLine);
+      if (m != null) {
+        final candidate = _normalizeHintPath(m.group(1)!);
+        if (candidate != null) return candidate;
+      }
+    }
+
+    // Check trailing lines immediately before the fence (e.g. `**index.html**` or `### lib/main.dart`)
+    final tailLines = precedingText
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    final recent = tailLines.length > 2
+        ? tailLines.sublist(tailLines.length - 2).join(' ')
+        : tailLines.join(' ');
+    final matches = pathPattern.allMatches(recent).toList();
+    if (matches.isNotEmpty) {
+      final candidate = _normalizeHintPath(matches.last.group(1)!);
+      if (candidate != null) return candidate;
+    }
+
+    return null;
+  }
+
+  static String? _normalizeHintPath(String rawPath) {
+    var clean = rawPath.trim().replaceAll('\\', '/');
+    while (clean.startsWith('./')) {
+      clean = clean.substring(2);
+    }
+    if (clean.isEmpty || clean.startsWith('/') || clean.contains('..')) {
+      return null;
+    }
+    return clean;
+  }
+
+  static String? _defaultPathForLanguage(
+    String language,
+    String body,
+    String framework,
+    Map<String, String> existing,
+  ) {
+    switch (language) {
+      case 'html' || 'htm':
+        return 'index.html';
+      case 'css':
+        return switch (framework) {
+          'react' => 'src/styles.css',
+          'next' => 'app/globals.css',
+          _ => 'style.css',
+        };
+      case 'javascript' || 'js':
+        return 'app.js';
+      case 'jsx':
+        return framework == 'react' ? 'src/App.jsx' : 'app/page.jsx';
+      case 'tsx' || 'typescript' || 'ts':
+        return framework == 'next' ? 'app/page.tsx' : 'src/App.tsx';
+      case 'json':
+        return 'package.json';
+      case 'dart':
+        if (!existing.containsKey('lib/main.dart') ||
+            RegExp(r'\bvoid\s+main\s*\(').hasMatch(body)) {
+          return 'lib/main.dart';
+        }
+        if ((body.contains('MaterialApp') || body.contains('CupertinoApp')) &&
+            !existing.containsKey('lib/app.dart')) {
+          return 'lib/app.dart';
+        }
+        if (body.contains('Scaffold(') &&
+            !existing.containsKey('lib/screens/home_screen.dart')) {
+          return 'lib/screens/home_screen.dart';
+        }
+        var idx = 1;
+        while (existing.containsKey('lib/widgets/component_$idx.dart')) {
+          idx++;
+        }
+        return 'lib/widgets/component_$idx.dart';
+      case 'yaml' || 'yml':
+        return framework == 'flutter' ? 'pubspec.yaml' : 'config.yaml';
+      case 'md' || 'markdown':
+        return 'README.md';
+      case 'kotlin' || 'kt':
+        return 'app/src/main/java/com/nimo/app/MainActivity.kt';
+      default:
+        return null;
+    }
   }
 
   /// Applies a `<nimo_edit>` block formatted with `<<<<<<< SEARCH`, `=======`, `>>>>>>> REPLACE`.

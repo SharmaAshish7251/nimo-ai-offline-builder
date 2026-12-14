@@ -97,6 +97,90 @@ class NativeBridge {
         'Could not open app background settings: ${e.message ?? e.code}',
       );
       return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> checkBatteryOptimization() async {
+    try {
+      return await _method.invokeMethod<bool>('checkBatteryOptimization') ??
+          true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<bool> requestIgnoreBatteryOptimizations() async {
+    try {
+      return await _method.invokeMethod<bool>(
+            'requestIgnoreBatteryOptimizations',
+          ) ??
+          false;
+    } catch (e) {
+      AppLogger.instance.warn(
+        LogCategory.native,
+        'NativeBridge',
+        'Could not request battery optimization exemption: $e',
+      );
+      return false;
+    }
+  }
+
+  Future<bool> checkMediaStoragePermission() async {
+    try {
+      return await _method.invokeMethod<bool>('checkMediaStoragePermission') ??
+          true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<bool> requestMediaStoragePermission() async {
+    try {
+      return await _method.invokeMethod<bool>(
+            'requestMediaStoragePermission',
+          ) ??
+          false;
+    } catch (e) {
+      AppLogger.instance.warn(
+        LogCategory.native,
+        'NativeBridge',
+        'Could not request media storage permission: $e',
+      );
+      return false;
+    }
+  }
+
+  Future<({bool ok, String path, int writtenCount})>
+  syncProjectFilesToDocuments({
+    required String projectFolder,
+    required Map<String, String> files,
+  }) async {
+    if (files.isEmpty) {
+      return (ok: true, path: 'Documents/NimoAI/$projectFolder', writtenCount: 0);
+    }
+    try {
+      final res = await _method.invokeMapMethod<String, dynamic>(
+        'syncProjectFilesToDocuments',
+        {'projectFolder': projectFolder, 'files': files},
+      );
+      return (
+        ok: res?['ok'] == true,
+        path: (res?['path'] as String?) ?? 'Documents/NimoAI/$projectFolder',
+        writtenCount: (res?['writtenCount'] as num?)?.toInt() ?? 0,
+      );
+    } catch (e) {
+      AppLogger.instance.warn(
+        LogCategory.system,
+        'DocumentsSync',
+        'Skipped Documents/NimoAI sync: $e',
+      );
+      return (
+        ok: false,
+        path: 'Documents/NimoAI/$projectFolder',
+        writtenCount: 0,
+      );
     }
   }
 
