@@ -8,6 +8,7 @@ import '../../core/security/secure_vault.dart';
 import '../../core/services/hf_model_pull_service.dart';
 import '../../core/services/model_download_service.dart';
 import '../../core/services/notifications_service.dart';
+import '../../core/services/remote_ai_service.dart';
 import '../../data/models/entities.dart';
 import '../../state/app_providers.dart';
 import '../widgets/nimo_popups.dart';
@@ -29,6 +30,8 @@ class _ModelManagerContent extends ConsumerStatefulWidget {
       _ModelManagerContentState();
 }
 
+enum _ModelSheetSection { localOffline, customApiKeys }
+
 class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
   final _vault = SecureVault();
   final _pullService = HfModelPullService();
@@ -36,6 +39,7 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
   final _hfTokenCtrl = TextEditingController();
   final _customPathCtrl = TextEditingController();
 
+  _ModelSheetSection _section = _ModelSheetSection.localOffline;
   ModelPullSource _source = ModelPullSource.huggingFace;
   ModelCategory? _categoryFilter; // null = All
 
@@ -45,11 +49,15 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
   List<HfRepoSearchHit> _repoHits = const [];
   List<LocalModelInfo> _repoFiles = const [];
   String? _inspectedRepo;
+  String? _testingProviderId;
 
   @override
   void initState() {
     super.initState();
     _loadTokenState();
+    if (ref.read(customProvidersProvider).any((p) => p.isActive)) {
+      _section = _ModelSheetSection.customApiKeys;
+    }
     Future<void>.microtask(
       () => ref.read(modelRuntimeStatusProvider.notifier).refresh(),
     );
@@ -188,6 +196,8 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
   @override
   Widget build(BuildContext context) {
     final allModels = ref.watch(modelsProvider);
+    final customProviders = ref.watch(customProvidersProvider);
+    final activeCustom = customProviders.where((p) => p.isActive).firstOrNull;
     final runtimeStatus = ref.watch(modelRuntimeStatusProvider);
     final models = _categoryFilter == null
         ? allModels
@@ -220,14 +230,18 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
             Row(
               children: [
                 FaIcon(
-                  FontAwesomeIcons.microchip,
+                  _section == _ModelSheetSection.localOffline
+                      ? FontAwesomeIcons.microchip
+                      : FontAwesomeIcons.key,
                   size: 18,
                   color: scheme.primary,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Pull & Manage Local Models',
+                    _section == _ModelSheetSection.localOffline
+                        ? 'Pull & Manage Local Models'
+                        : 'Custom AI Models & API Keys',
                     style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -239,28 +253,87 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Pull coding or general models from Hugging Face, Ollama, ModelScope, or GitHub Releases to run 100% offline.',
-              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
+            const SizedBox(height: 10),
+            SegmentedButton<_ModelSheetSection>(
+              segments: const [
+                ButtonSegment(
+                  value: _ModelSheetSection.localOffline,
+                  icon: FaIcon(FontAwesomeIcons.microchip, size: 12),
+                  label: Text('Local Offline'),
+                ),
+                ButtonSegment(
+                  value: _ModelSheetSection.customApiKeys,
+                  icon: FaIcon(FontAwesomeIcons.key, size: 12),
+                  label: Text('Custom API Keys'),
+                ),
+              ],
+              selected: {_section},
+              onSelectionChanged: (sel) => setState(() => _section = sel.first),
+            ),
+            const SizedBox(height: 12),
+            if (_section == _ModelSheetSection.customApiKeys) ...[
+              ..._buildCustomProvidersChildren(
+                ctx,
+                customProviders,
+                activeCustom,
               ),
-            ),
-            const SizedBox(height: 12),
-            _LocalModelStatusCard(
-              status: runtimeStatus,
-              activeModel: activeModel,
-              onCheck: () =>
-                  ref.read(modelRuntimeStatusProvider.notifier).refresh(),
-              onLoad: activeModel == null
-                  ? null
-                  : () => ref
-                        .read(modelsProvider.notifier)
-                        .activateModel(activeModel),
-              onUnload: () =>
-                  ref.read(modelsProvider.notifier).unloadActiveModel(),
-            ),
-            const SizedBox(height: 12),
+            ] else ...[
+              if (activeCustom != null) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: scheme.primary.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      FaIcon(
+                        FontAwesomeIcons.cloud,
+                        size: 14,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Using custom AI: ${activeCustom.label}. Tap Use on a local model or Switch Offline below.',
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => ref
+                            .read(customProvidersProvider.notifier)
+                            .deactivateAll(),
+                        child: const Text('Use Local'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              Text(
+                'Pull coding or general models from Hugging Face, Ollama, ModelScope, or GitHub Releases to run 100% offline.',
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              _LocalModelStatusCard(
+                status: runtimeStatus,
+                activeModel: activeModel,
+                onCheck: () =>
+                    ref.read(modelRuntimeStatusProvider.notifier).refresh(),
+                onLoad: activeModel == null
+                    ? null
+                    : () => ref
+                          .read(modelsProvider.notifier)
+                          .activateModel(activeModel),
+                onUnload: () =>
+                    ref.read(modelsProvider.notifier).unloadActiveModel(),
+              ),
+              const SizedBox(height: 12),
             SegmentedButton<ModelPullSource>(
               segments: const [
                 ButtonSegment(
@@ -723,9 +796,367 @@ class _ModelManagerContentState extends ConsumerState<_ModelManagerContent> {
                 ),
               ],
             ),
+            ],
           ],
         );
       },
+    );
+  }
+
+  List<Widget> _buildCustomProvidersChildren(
+    BuildContext ctx,
+    List<CustomAiProvider> providers,
+    CustomAiProvider? activeCustom,
+  ) {
+    final scheme = Theme.of(ctx).colorScheme;
+    return [
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.45),
+          ),
+        ),
+        child: Row(
+          children: [
+            FaIcon(FontAwesomeIcons.shieldHalved, size: 15, color: scheme.primary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'API keys are encrypted in Android Keystore via SecureVault. Connect cloud APIs or local LAN Ollama/vLLM servers.',
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      if (activeCustom != null) ...[
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: scheme.primary.withValues(alpha: 0.5)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: activeCustom.isLocalNetworkEndpoint
+                      ? Colors.green
+                      : Colors.lightBlue,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Active: ${activeCustom.label}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    Text(
+                      '${activeCustom.modelId} • ${activeCustom.isLocalNetworkEndpoint ? "Local Network" : "Cloud API"}',
+                      style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              OutlinedButton(
+                onPressed: () => ref
+                    .read(customProvidersProvider.notifier)
+                    .deactivateAll(),
+                child: const Text('Switch Offline'),
+              ),
+            ],
+          ),
+        ),
+      ],
+      const SizedBox(height: 14),
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              'QUICK ADD PRESET',
+              style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                letterSpacing: 0.8,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          FilledButton.icon(
+            onPressed: () => _openCustomProviderEditor(),
+            icon: const FaIcon(FontAwesomeIcons.plus, size: 12),
+            label: const Text('Add Key'),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: RemoteAiService.presets.map((preset) {
+          return ActionChip(
+            avatar: FaIcon(
+              preset.id == 'custom_url'
+                  ? FontAwesomeIcons.server
+                  : FontAwesomeIcons.bolt,
+              size: 11,
+              color: scheme.primary,
+            ),
+            label: Text(preset.label),
+            onPressed: () => _openCustomProviderEditor(preset: preset),
+          );
+        }).toList(),
+      ),
+      const SizedBox(height: 18),
+      Text(
+        'SAVED PROVIDERS (${providers.length})',
+        style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
+          color: scheme.onSurfaceVariant,
+          letterSpacing: 0.8,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      const SizedBox(height: 8),
+      if (providers.isEmpty)
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHigh.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.4),
+            ),
+          ),
+          child: Column(
+            children: [
+              FaIcon(
+                FontAwesomeIcons.key,
+                size: 24,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'No custom API keys added yet',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Pick a preset above (OpenAI, Gemini, Claude, OpenRouter, Groq, or Custom URL) to connect your own model.',
+                textAlign: TextAlign.center,
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        )
+      else
+        ...providers.map((p) {
+          final isTesting = _testingProviderId == p.id;
+          return Card(
+            margin: const EdgeInsets.only(bottom: 10),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      FaIcon(
+                        p.isLocalNetworkEndpoint
+                            ? FontAwesomeIcons.server
+                            : FontAwesomeIcons.cloud,
+                        size: 14,
+                        color: p.isActive
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          p.label,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14.5,
+                          ),
+                        ),
+                      ),
+                      if (p.lastTestedOk)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Chip(
+                            label: const Text('Verified'),
+                            visualDensity: VisualDensity.compact,
+                            labelStyle: const TextStyle(fontSize: 10.5),
+                          ),
+                        ),
+                      Chip(
+                        label: Text(
+                          p.isLocalNetworkEndpoint ? 'LAN' : 'Cloud',
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        labelStyle: const TextStyle(fontSize: 10.5),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${p.modelId} • ${p.baseUrl}',
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  FutureBuilder<String?>(
+                    future: _vault.readCustomAiKey(p.id),
+                    builder: (_, snap) {
+                      final raw = snap.data;
+                      final masked = (raw == null || raw.isEmpty)
+                          ? 'Key: None (LAN / unauthenticated)'
+                          : raw.length > 6
+                          ? 'Key: ••••••${raw.substring(raw.length - 4)}'
+                          : 'Key: Saved in Keystore';
+                      return Text(
+                        masked,
+                        style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontFamily: 'monospace',
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (p.isActive)
+                        FilledButton.tonalIcon(
+                          onPressed: null,
+                          icon: const FaIcon(FontAwesomeIcons.check, size: 11),
+                          label: const Text('Active'),
+                        )
+                      else
+                        FilledButton.tonalIcon(
+                          onPressed: () => ref
+                              .read(customProvidersProvider.notifier)
+                              .activateProvider(p),
+                          icon: const FaIcon(FontAwesomeIcons.bolt, size: 11),
+                          label: const Text('Use'),
+                        ),
+                      OutlinedButton.icon(
+                        onPressed: isTesting
+                            ? null
+                            : () async {
+                                setState(() => _testingProviderId = p.id);
+                                final key =
+                                    await _vault.readCustomAiKey(p.id) ?? '';
+                                final res = await RemoteAiService.instance
+                                    .testConnection(
+                                      protocol: p.protocol,
+                                      baseUrl: p.baseUrl,
+                                      modelId: p.modelId,
+                                      apiKey: key,
+                                    );
+                                if (!mounted) return;
+                                setState(() => _testingProviderId = null);
+                                if (res.ok && !p.lastTestedOk) {
+                                  await ref
+                                      .read(customProvidersProvider.notifier)
+                                      .saveProvider(
+                                        p.copyWith(lastTestedOk: true),
+                                      );
+                                }
+                                ref.read(toastProvider.notifier).show(
+                                  res.message,
+                                  kind: res.ok
+                                      ? NimoToastKind.success
+                                      : NimoToastKind.error,
+                                );
+                              },
+                        icon: isTesting
+                            ? const SizedBox(
+                                width: 11,
+                                height: 11,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const FaIcon(FontAwesomeIcons.plug, size: 11),
+                        label: const Text('Test'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () => _openCustomProviderEditor(existing: p),
+                        child: const Text('Edit'),
+                      ),
+                      IconButton(
+                        tooltip: 'Delete provider',
+                        icon: const FaIcon(FontAwesomeIcons.trash, size: 13),
+                        onPressed: () async {
+                          final ok = await showConfirmPopup(
+                            context: context,
+                            title: 'Delete ${p.label}?',
+                            message:
+                                'Removes this provider and erases its API key from Android Keystore.',
+                            confirmLabel: 'Delete',
+                            destructive: true,
+                          );
+                          if (ok) {
+                            await ref
+                                .read(customProvidersProvider.notifier)
+                                .deleteProvider(p);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+    ];
+  }
+
+  Future<void> _openCustomProviderEditor({
+    CustomAiProvider? existing,
+    CustomAiPreset? preset,
+  }) async {
+    final existingKey = existing != null
+        ? (await _vault.readCustomAiKey(existing.id) ?? '')
+        : '';
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _CustomProviderEditorSheet(
+        existing: existing,
+        preset: preset,
+        initialApiKey: existingKey,
+        onSave: (provider, apiKey, activate) async {
+          final notifier = ref.read(customProvidersProvider.notifier);
+          await notifier.saveProvider(provider, apiKey: apiKey);
+          if (activate) {
+            await notifier.activateProvider(provider);
+          }
+        },
+      ),
     );
   }
 
@@ -876,6 +1307,395 @@ class _LocalModelStatusCard extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _CustomProviderEditorSheet extends StatefulWidget {
+  const _CustomProviderEditorSheet({
+    required this.initialApiKey,
+    required this.onSave,
+    this.existing,
+    this.preset,
+  });
+
+  final CustomAiProvider? existing;
+  final CustomAiPreset? preset;
+  final String initialApiKey;
+  final Future<void> Function(
+    CustomAiProvider provider,
+    String apiKey,
+    bool activate,
+  )
+  onSave;
+
+  @override
+  State<_CustomProviderEditorSheet> createState() =>
+      _CustomProviderEditorSheetState();
+}
+
+class _CustomProviderEditorSheetState
+    extends State<_CustomProviderEditorSheet> {
+  final _labelCtrl = TextEditingController();
+  final _urlCtrl = TextEditingController();
+  final _keyCtrl = TextEditingController();
+  final _modelCtrl = TextEditingController();
+
+  late CustomAiProtocol _protocol;
+  bool _obscureKey = true;
+  bool _testing = false;
+  bool _fetchingModels = false;
+  bool _saving = false;
+  ({bool ok, String message, int latencyMs})? _testResult;
+  List<String> _fetchedModels = const [];
+  String? _formError;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existing;
+    final preset = widget.preset ?? RemoteAiService.presets.first;
+    if (existing != null) {
+      _protocol = existing.protocol;
+      _labelCtrl.text = existing.label;
+      _urlCtrl.text = existing.baseUrl;
+      _modelCtrl.text = existing.modelId;
+      _keyCtrl.text = widget.initialApiKey;
+    } else {
+      _protocol = preset.protocol;
+      _labelCtrl.text = preset.label;
+      _urlCtrl.text = preset.baseUrl;
+      _modelCtrl.text = preset.defaultModelId;
+    }
+  }
+
+  @override
+  void dispose() {
+    _labelCtrl.dispose();
+    _urlCtrl.dispose();
+    _keyCtrl.dispose();
+    _modelCtrl.dispose();
+    super.dispose();
+  }
+
+  void _applyPreset(CustomAiPreset preset) {
+    setState(() {
+      _protocol = preset.protocol;
+      _labelCtrl.text = preset.label;
+      _urlCtrl.text = preset.baseUrl;
+      _modelCtrl.text = preset.defaultModelId;
+      _fetchedModels = const [];
+      _testResult = null;
+      _formError = null;
+    });
+  }
+
+  Future<void> _fetchModels() async {
+    setState(() {
+      _fetchingModels = true;
+      _formError = null;
+    });
+    final list = await RemoteAiService.instance.fetchAvailableModels(
+      protocol: _protocol,
+      baseUrl: _urlCtrl.text,
+      apiKey: _keyCtrl.text,
+    );
+    if (!mounted) return;
+    setState(() {
+      _fetchingModels = false;
+      _fetchedModels = list;
+      if (list.isEmpty) {
+        _formError =
+            'Could not list models from this endpoint (enter Model ID manually).';
+      } else if (_modelCtrl.text.trim().isEmpty) {
+        _modelCtrl.text = list.first;
+      }
+    });
+  }
+
+  Future<void> _runTest() async {
+    setState(() {
+      _testing = true;
+      _testResult = null;
+      _formError = null;
+    });
+    final res = await RemoteAiService.instance.testConnection(
+      protocol: _protocol,
+      baseUrl: _urlCtrl.text,
+      modelId: _modelCtrl.text,
+      apiKey: _keyCtrl.text,
+    );
+    if (!mounted) return;
+    setState(() {
+      _testing = false;
+      _testResult = res;
+    });
+  }
+
+  Future<void> _submit({required bool activate}) async {
+    final label = _labelCtrl.text.trim();
+    final url = RemoteAiService.normalizeBaseUrl(_urlCtrl.text);
+    final modelId = _modelCtrl.text.trim();
+    if (label.isEmpty || url.isEmpty || modelId.isEmpty) {
+      setState(() {
+        _formError = 'Label, Base URL, and Model ID are all required.';
+      });
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _formError = null;
+    });
+
+    final existing = widget.existing;
+    final provider = CustomAiProvider(
+      id: existing?.id ?? 'custom_${DateTime.now().microsecondsSinceEpoch}',
+      label: label,
+      protocol: _protocol,
+      baseUrl: url,
+      modelId: modelId,
+      isActive: existing?.isActive ?? activate,
+      lastTestedOk: (_testResult?.ok ?? false) || (existing?.lastTestedOk ?? false),
+      createdAt: existing?.createdAt ?? DateTime.now(),
+    );
+
+    await widget.onSave(provider, _keyCtrl.text.trim(), activate);
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                FaIcon(FontAwesomeIcons.key, size: 16, color: scheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    widget.existing == null
+                        ? 'Add Custom AI Model Key'
+                        : 'Edit ${widget.existing!.label}',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const FaIcon(FontAwesomeIcons.xmark, size: 15),
+                ),
+              ],
+            ),
+            if (widget.existing == null) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: RemoteAiService.presets.map((preset) {
+                  final selected =
+                      RemoteAiService.normalizeBaseUrl(_urlCtrl.text) ==
+                      preset.baseUrl;
+                  return ChoiceChip(
+                    label: Text(preset.label),
+                    selected: selected,
+                    onSelected: (_) => _applyPreset(preset),
+                  );
+                }).toList(),
+              ),
+            ],
+            const SizedBox(height: 12),
+            SegmentedButton<CustomAiProtocol>(
+              segments: const [
+                ButtonSegment(
+                  value: CustomAiProtocol.openAiCompatible,
+                  label: Text('OpenAI / LAN'),
+                ),
+                ButtonSegment(
+                  value: CustomAiProtocol.gemini,
+                  label: Text('Gemini'),
+                ),
+                ButtonSegment(
+                  value: CustomAiProtocol.anthropic,
+                  label: Text('Claude'),
+                ),
+              ],
+              selected: {_protocol},
+              onSelectionChanged: (sel) =>
+                  setState(() => _protocol = sel.first),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _labelCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Provider Name',
+                hintText: 'e.g. My OpenAI Key, Home Ollama',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _urlCtrl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'API Base URL',
+                hintText: 'https://api.openai.com/v1',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _keyCtrl,
+              obscureText: _obscureKey,
+              decoration: InputDecoration(
+                labelText: 'API Key (stored in Android Keystore)',
+                hintText: 'Optional for local LAN Ollama/LM Studio',
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: IconButton(
+                  tooltip: _obscureKey ? 'Show key' : 'Hide key',
+                  icon: FaIcon(
+                    _obscureKey
+                        ? FontAwesomeIcons.eye
+                        : FontAwesomeIcons.eyeSlash,
+                    size: 14,
+                  ),
+                  onPressed: () => setState(() => _obscureKey = !_obscureKey),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _modelCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Model ID',
+                      hintText: 'e.g. gpt-4o-mini, gemini-2.5-flash',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: _fetchingModels ? null : _fetchModels,
+                  icon: _fetchingModels
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const FaIcon(FontAwesomeIcons.listUl, size: 12),
+                  label: const Text('Fetch Models'),
+                ),
+              ],
+            ),
+            if (_fetchedModels.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 36,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _fetchedModels.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (_, idx) {
+                    final m = _fetchedModels[idx];
+                    return ChoiceChip(
+                      label: Text(m, style: const TextStyle(fontSize: 11.5)),
+                      selected: _modelCtrl.text.trim() == m,
+                      onSelected: (_) => setState(() => _modelCtrl.text = m),
+                    );
+                  },
+                ),
+              ),
+            ],
+            if (_formError != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _formError!,
+                style: TextStyle(color: scheme.error, fontSize: 12.5),
+              ),
+            ],
+            if (_testResult != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: (_testResult!.ok ? Colors.green : scheme.error)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (_testResult!.ok ? Colors.green : scheme.error)
+                        .withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    FaIcon(
+                      _testResult!.ok
+                          ? FontAwesomeIcons.circleCheck
+                          : FontAwesomeIcons.triangleExclamation,
+                      size: 13,
+                      color: _testResult!.ok ? Colors.green : scheme.error,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _testResult!.message,
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _testing || _saving ? null : _runTest,
+                  icon: _testing
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const FaIcon(FontAwesomeIcons.plug, size: 12),
+                  label: const Text('Test'),
+                ),
+                const Spacer(),
+                if (widget.existing != null) ...[
+                  TextButton(
+                    onPressed: _saving ? null : () => _submit(activate: false),
+                    child: const Text('Save'),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                FilledButton.icon(
+                  onPressed: _saving ? null : () => _submit(activate: true),
+                  icon: const FaIcon(FontAwesomeIcons.check, size: 12),
+                  label: const Text('Save & Activate'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

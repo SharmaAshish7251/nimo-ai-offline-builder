@@ -162,6 +162,11 @@ class _CodeTabState extends ConsumerState<CodeTab> {
                     value: 'toggle_diff',
                     child: Text(_showDiff ? 'Hide +/- diff view' : 'Show +/- diff view'),
                   ),
+                  PopupMenuItem(
+                    value: 'undo_turn',
+                    enabled: !isLockedByStream,
+                    child: const Text('Undo last AI turn'),
+                  ),
                   const PopupMenuItem(value: 'zoom_in', child: Text('Zoom in code')),
                   const PopupMenuItem(value: 'zoom_out', child: Text('Zoom out code')),
                 ],
@@ -272,6 +277,8 @@ class _CodeTabState extends ConsumerState<CodeTab> {
         });
       case 'toggle_diff':
         setState(() => _showDiff = !_showDiff);
+      case 'undo_turn':
+        ref.read(workspaceProvider.notifier).undoLastAiTurn();
       case 'zoom_in':
         ref.read(themeProvider.notifier).setCodeFontSize(currentSize + 1.5);
       case 'zoom_out':
@@ -284,9 +291,33 @@ class _CodeTabState extends ConsumerState<CodeTab> {
     WorkspaceState ws,
   ) async {
     final files = ws.files.keys.toList()..sort();
+    final grouped = <String, List<String>>{};
+    for (final path in files) {
+      final slash = path.lastIndexOf('/');
+      final folder = slash > 0 ? path.substring(0, slash) : '(root)';
+      grouped.putIfAbsent(folder, () => []).add(path);
+    }
+    final folders = grouped.keys.toList()
+      ..sort((a, b) {
+        if (a == '(root)') return -1;
+        if (b == '(root)') return 1;
+        return a.compareTo(b);
+      });
+
+    final rows = <_PickerRow>[];
+    for (final folder in folders) {
+      if (folders.length > 1 || folder != '(root)') {
+        rows.add(_PickerRow.header(folder));
+      }
+      for (final path in grouped[folder]!) {
+        rows.add(_PickerRow.file(path));
+      }
+    }
+
     await showModalBottomSheet<void>(
       context: context,
       builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -296,7 +327,7 @@ class _CodeTabState extends ConsumerState<CodeTab> {
                 Row(
                   children: [
                     Text(
-                      'Project Files',
+                      'Project Files (${files.length})',
                       style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -316,19 +347,56 @@ class _CodeTabState extends ConsumerState<CodeTab> {
                 Flexible(
                   child: ListView.builder(
                     shrinkWrap: true,
-                    itemCount: files.length,
+                    itemCount: rows.length,
                     itemBuilder: (_, i) {
-                      final path = files[i];
+                      final row = rows[i];
+                      if (row.isHeader) {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 10, 8, 4),
+                          child: Row(
+                            children: [
+                              FaIcon(
+                                FontAwesomeIcons.folderOpen,
+                                size: 12,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                row.value,
+                                style: Theme.of(ctx).textTheme.labelSmall
+                                    ?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+                      final path = row.value;
                       final selected = path == ws.activeFilePath;
+                      final slash = path.lastIndexOf('/');
+                      final displayName =
+                          slash > 0 ? path.substring(slash + 1) : path;
                       return ListTile(
+                        dense: true,
                         leading: FaIcon(_fileIconFor(path), size: 16),
                         title: Text(
-                          path,
+                          displayName,
                           style: TextStyle(
                             fontWeight:
                                 selected ? FontWeight.w700 : FontWeight.w400,
                           ),
                         ),
+                        subtitle: slash > 0
+                            ? Text(
+                                path,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(ctx).textTheme.labelSmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              )
+                            : null,
                         trailing: files.length > 1
                             ? IconButton(
                                 icon: const FaIcon(
@@ -520,4 +588,14 @@ class _InlineDiffView extends StatelessWidget {
       },
     );
   }
+}
+
+class _PickerRow {
+  const _PickerRow._(this.isHeader, this.value);
+
+  const _PickerRow.header(String folder) : this._(true, folder);
+  const _PickerRow.file(String path) : this._(false, path);
+
+  final bool isHeader;
+  final String value;
 }

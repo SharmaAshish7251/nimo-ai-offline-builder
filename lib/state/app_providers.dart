@@ -16,6 +16,7 @@ import '../core/services/app_logger.dart';
 import '../core/services/model_download_service.dart';
 import '../core/services/native_bridge.dart';
 import '../core/services/notifications_service.dart';
+import '../core/services/remote_ai_service.dart';
 import '../core/services/web_preview_server.dart';
 import '../core/theme/app_theme.dart';
 import '../core/validation/autofix_guard.dart';
@@ -550,6 +551,7 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
       nThreads: profile.recommendedThreads,
       isLowRam4Gb: profile.tier == DeviceRamTier.low4Gb,
     );
+    await ref.read(customProvidersProvider.notifier).reloadFromDb();
     await ref.read(modelRuntimeStatusProvider.notifier).refresh();
     ref
         .read(toastProvider.notifier)
@@ -588,6 +590,71 @@ class ModelsController extends Notifier<List<LocalModelInfo>> {
             kind: NimoToastKind.success,
           );
     }
+  }
+}
+
+final customProvidersProvider =
+    NotifierProvider<CustomProvidersController, List<CustomAiProvider>>(
+      CustomProvidersController.new,
+    );
+
+class CustomProvidersController extends Notifier<List<CustomAiProvider>> {
+  final _vault = SecureVault();
+
+  @override
+  List<CustomAiProvider> build() {
+    reloadFromDb();
+    return const [];
+  }
+
+  Future<void> reloadFromDb() async {
+    try {
+      state = await AppDatabase.instance.listCustomProviders();
+    } catch (_) {}
+  }
+
+  Future<void> saveProvider(
+    CustomAiProvider provider, {
+    String? apiKey,
+  }) async {
+    await AppDatabase.instance.upsertCustomProvider(provider);
+    if (apiKey != null) {
+      await _vault.saveCustomAiKey(provider.id, apiKey);
+    }
+    await reloadFromDb();
+    if (provider.isActive) {
+      await ref.read(modelsProvider.notifier).reloadFromDb();
+      await ref.read(modelRuntimeStatusProvider.notifier).refresh();
+    }
+  }
+
+  Future<void> activateProvider(CustomAiProvider provider) async {
+    await AppDatabase.instance.setActiveCustomProvider(provider.id);
+    await reloadFromDb();
+    await ref.read(modelsProvider.notifier).reloadFromDb();
+    await ref.read(modelRuntimeStatusProvider.notifier).refresh();
+    ref
+        .read(toastProvider.notifier)
+        .show(
+          'Active AI: ${provider.label} (${provider.modelId})',
+          kind: NimoToastKind.success,
+        );
+  }
+
+  Future<void> deactivateAll() async {
+    await AppDatabase.instance.setActiveCustomProvider(null);
+    await reloadFromDb();
+    await ref.read(modelRuntimeStatusProvider.notifier).refresh();
+  }
+
+  Future<void> deleteProvider(CustomAiProvider provider) async {
+    await _vault.deleteCustomAiKey(provider.id);
+    await AppDatabase.instance.deleteCustomProvider(provider.id);
+    await reloadFromDb();
+    await ref.read(modelRuntimeStatusProvider.notifier).refresh();
+    ref
+        .read(toastProvider.notifier)
+        .show('Removed ${provider.label}', kind: NimoToastKind.info);
   }
 }
 
@@ -769,6 +836,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   final Set<String> _appliedEditKeys = {};
 
   StreamSubscription<InferenceTokenEvent>? _tokenSub;
+  StreamSubscription<InferenceTokenEvent>? _remoteTokenSub;
   StreamSubscription<Map<String, dynamic>>? _actionSub;
   AppLifecycleListener? _lifecycleListener;
   Timer? _batchTimer;
@@ -776,6 +844,8 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   final Stopwatch _genStopwatch = Stopwatch();
   int? _firstTokenMs;
   int _latestSeq = 0;
+  int _tokenCounter = 0;
+  bool _usingRemoteStream = false;
 
   @override
   WorkspaceState build() {
@@ -791,6 +861,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     ref.onDispose(() {
       _lifecycleListener?.dispose();
       _tokenSub?.cancel();
+      _remoteTokenSub?.cancel();
       _actionSub?.cancel();
       _batchTimer?.cancel();
     });
@@ -840,6 +911,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       );
     }
     _tokenSub = NativeBridge.instance.tokenStream.listen(_onTokenEvent);
+    _remoteTokenSub = RemoteAiService.instance.tokenStream.listen(
+      _onTokenEvent,
+    );
     _actionSub = NativeBridge.instance.notificationActionStream.listen((evt) {
       if (evt['action'] == 'open_preview') {
         selectTab(2);
@@ -1285,10 +1359,44 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         .show('Reverted $path', kind: NimoToastKind.success);
   }
 
+  Future<void> undoLastAiTurn() async {
+    final project = state.activeProject;
+    if (project == null) return;
+    final restoredCount = await ProjectWorkspace.instance
+        .undoLatestTurnCheckpoints(
+          projectId: project.id,
+          projectRoot: project.rootPath,
+        );
+    if (restoredCount == 0) {
+      ref.read(toastProvider.notifier).show('Nothing to undo from last turn');
+      return;
+    }
+    final files = await ProjectWorkspace.instance.readProjectFiles(
+      project.rootPath,
+    );
+    state = state.copyWith(
+      files: files,
+      activeFilePath: _pickPreferredActiveFile(
+        files,
+        current: state.activeFilePath,
+        framework: project.framework,
+      ),
+      clearActiveFilePath: files.isEmpty,
+      previewVersion: state.previewVersion + 1,
+    );
+    ref
+        .read(toastProvider.notifier)
+        .show(
+          'Reverted $restoredCount file(s) from last turn',
+          kind: NimoToastKind.success,
+        );
+  }
+
   Future<void> sendPrompt(
     String rawPrompt, {
     AssistantMode? overrideMode,
     String? framework,
+    bool forceOfflineLocal = false,
   }) async {
     final text = rawPrompt.trim();
     if (text.isEmpty || state.isGenerating) return;
@@ -1377,6 +1485,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     _appliedEditKeys.clear();
     _pendingBatch.clear();
     _latestSeq = 0;
+    _tokenCounter = 0;
     _firstTokenMs = null;
     _genStopwatch
       ..reset()
@@ -1401,6 +1510,61 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       clearStreamingFile: true,
     );
 
+    final activeRemote = forceOfflineLocal
+        ? null
+        : ref
+              .read(customProvidersProvider)
+              .where((p) => p.isActive)
+              .firstOrNull;
+
+    final profile = ref.read(deviceProfileProvider);
+    final themeState = ref.read(themeProvider);
+
+    if (activeRemote != null) {
+      final apiKey = await SecureVault().readCustomAiKey(activeRemote.id) ?? '';
+      if (apiKey.isEmpty && !activeRemote.isLocalNetworkEndpoint) {
+        await _finishAssistantWithNotice(
+          assistantMsg,
+          'API key for ${activeRemote.label} is missing. Add it in Model Manager → Custom API Keys.',
+        );
+        return;
+      }
+
+      final prompt = isBuilder
+          ? PromptBuilder.buildBuilderPrompt(
+              tier: DeviceRamTier.highEnd12Gb,
+              project: project,
+              projectFiles: state.files,
+              activeFilePath: state.activeFilePath,
+              userInstruction: text,
+              accentHex: themeState.accentHex,
+              matchTheme: state.matchThemeOnPreview,
+            )
+          : PromptBuilder.buildChatPrompt(
+              recentMessages: state.messages
+                  .where((m) => m.id != assistantId)
+                  .toList(),
+              userMessage: text,
+              activeModelName: '${activeRemote.label} (${activeRemote.modelId})',
+            );
+
+      _usingRemoteStream = true;
+      AppLogger.instance.info(
+        LogCategory.chat,
+        'Workspace',
+        'Prompt submitted (${text.length} chars, mode=${mode.name}) via ${activeRemote.label}/${activeRemote.modelId}',
+      );
+      await RemoteAiService.instance.startStream(
+        sessionId: assistantId,
+        provider: activeRemote,
+        apiKey: apiKey,
+        prompt: prompt,
+        maxTokens: isBuilder ? 4096 : 2048,
+      );
+      return;
+    }
+
+    _usingRemoteStream = false;
     final models = ref.read(modelsProvider);
     final activeModel = models
         .where((m) => m.isActive && m.isDownloaded)
@@ -1408,7 +1572,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     if (activeModel == null) {
       await _finishAssistantWithNotice(
         assistantMsg,
-        'No local AI model is downloaded yet. Open Model Manager to download Qwen 2.5 Coder (0.5B or 1.5B), or explore our 3 playable Starter Apps right now.',
+        'No local AI model is downloaded yet. Open Model Manager to pull a GGUF model or add a Custom AI API key.',
       );
       return;
     }
@@ -1421,8 +1585,6 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       return;
     }
 
-    final profile = ref.read(deviceProfileProvider);
-    final themeState = ref.read(themeProvider);
     final prompt = isBuilder
         ? PromptBuilder.buildBuilderPrompt(
             tier: profile.tier,
@@ -1487,10 +1649,17 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   Future<void> stopGeneration() async {
-    await NativeBridge.instance.stopGeneration();
+    if (_usingRemoteStream) {
+      RemoteAiService.instance.stopStream();
+    } else {
+      await NativeBridge.instance.stopGeneration();
+    }
   }
 
-  Future<void> regenerateFor(String assistantMessageId) async {
+  Future<void> regenerateFor(
+    String assistantMessageId, {
+    bool forceOfflineLocal = false,
+  }) async {
     if (state.isGenerating) return;
     final idx = state.messages.indexWhere((m) => m.id == assistantMessageId);
     if (idx <= 0) return;
@@ -1504,6 +1673,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
           candidate.content,
           overrideMode: mode,
           framework: state.activeProject?.framework,
+          forceOfflineLocal: forceOfflineLocal,
         );
         return;
       }
@@ -1516,10 +1686,11 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     _latestSeq = evt.seq;
 
     if (evt.token.isNotEmpty) {
+      _tokenCounter++;
       _firstTokenMs ??= _genStopwatch.elapsedMilliseconds;
       _pendingBatch.write(evt.token);
       if (_loopDetector.feed(evt.token)) {
-        NativeBridge.instance.stopGeneration();
+        stopGeneration();
       }
     }
 
@@ -1619,6 +1790,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
                 : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
             responseTimeMs: elapsedMs,
             firstTokenMs: firstTokenMs,
+            tokenCount: _tokenCounter > 0 ? _tokenCounter : null,
           );
         }).toList();
         for (final m in finalMessages.where((m) => m.id == msgId)) {
@@ -1743,6 +1915,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
                 : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
             responseTimeMs: elapsedMs,
             firstTokenMs: firstTokenMs,
+            tokenCount: _tokenCounter > 0 ? _tokenCounter : null,
             followUpChips: error == null && !isStopped
                 ? const [
                     'Add dark mode',

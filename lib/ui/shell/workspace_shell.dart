@@ -94,12 +94,14 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
   Widget build(BuildContext context) {
     final ws = ref.watch(workspaceProvider);
     final models = ref.watch(modelsProvider);
+    final customProviders = ref.watch(customProvidersProvider);
     final runtimeStatus = ref.watch(modelRuntimeStatusProvider);
     final strings = ref.watch(stringsProvider);
     final inbox = ref.watch(inboxProvider);
     final toast = ref.watch(toastProvider);
     final logEntries = ref.watch(logsProvider).value ?? const [];
 
+    final activeCustom = customProviders.where((p) => p.isActive).firstOrNull;
     final activeModel = models
         .where((m) => m.isActive && m.isDownloaded)
         .firstOrNull;
@@ -111,6 +113,10 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     final scheme = Theme.of(context).colorScheme;
     final statusColor = downloading != null
         ? scheme.primary
+        : activeCustom != null
+        ? (activeCustom.isLocalNetworkEndpoint
+              ? Colors.green
+              : Colors.lightBlue)
         : activeModel != null
         ? (runtimeStatus.modelLoaded
               ? Colors.green
@@ -118,6 +124,20 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
               ? Colors.amber
               : scheme.error)
         : scheme.outline;
+
+    String chipLabel() {
+      if (downloading != null) {
+        return '${(downloading.downloadProgress * 100).toStringAsFixed(0)}%';
+      }
+      if (activeCustom != null) {
+        final shortModel = activeCustom.modelId.split('/').last;
+        return shortModel.length > 18 ? activeCustom.label : shortModel;
+      }
+      if (activeModel != null) {
+        return activeModel.displayName.split(' ').take(2).join(' ');
+      }
+      return 'Get Model';
+    }
 
     final isBuilderSection = ws.workspaceSection == WorkspaceSection.builder;
 
@@ -180,7 +200,9 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: ActionChip(
-                tooltip: runtimeStatus.statusMessage,
+                tooltip: activeCustom != null
+                    ? 'Custom AI: ${activeCustom.label} (${activeCustom.modelId})'
+                    : runtimeStatus.statusMessage,
                 visualDensity: VisualDensity.compact,
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 avatar: Container(
@@ -194,12 +216,18 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                 label: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (activeCustom != null) ...[
+                      FaIcon(
+                        activeCustom.isLocalNetworkEndpoint
+                            ? FontAwesomeIcons.server
+                            : FontAwesomeIcons.cloud,
+                        size: 10,
+                        color: statusColor,
+                      ),
+                      const SizedBox(width: 4),
+                    ],
                     Text(
-                      downloading != null
-                          ? '${(downloading.downloadProgress * 100).toStringAsFixed(0)}%'
-                          : activeModel != null
-                          ? activeModel.displayName.split(' ').take(2).join(' ')
-                          : 'Get Model',
+                      chipLabel(),
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 11,

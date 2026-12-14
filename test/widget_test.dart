@@ -30,4 +30,41 @@ void main() {
       expect(find.text('Preview'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'ModelManagerSheet switches between Local Offline and Custom API Keys with presets',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(const ProviderScope(child: NimoAiApp()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Get Model'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('Local Offline'), findsOneWidget);
+      expect(find.text('Custom API Keys'), findsOneWidget);
+
+      await tester.tap(find.text('Custom API Keys'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('Custom AI Models & API Keys'), findsOneWidget);
+      expect(find.text('OpenAI'), findsOneWidget);
+      expect(find.text('Google Gemini'), findsOneWidget);
+      expect(find.text('Anthropic Claude'), findsOneWidget);
+      expect(find.text('OpenRouter'), findsOneWidget);
+      expect(find.text('Groq'), findsOneWidget);
+      expect(find.text('Custom URL'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Google Gemini'));
+      await tester.tap(find.text('Google Gemini'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('Add Custom AI Model Key'), findsOneWidget);
+      expect(find.text('Fetch Models'), findsOneWidget);
+      expect(find.text('Save & Activate'), findsOneWidget);
+    },
+  );
 }

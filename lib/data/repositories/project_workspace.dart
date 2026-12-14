@@ -184,6 +184,36 @@ class ProjectWorkspace {
     return true;
   }
 
+  Future<int> undoLatestTurnCheckpoints({
+    required String projectId,
+    required String projectRoot,
+  }) async {
+    final checkpoints = await AppDatabase.instance.popLatestTurnCheckpoints(
+      projectId,
+    );
+    if (checkpoints.isEmpty) return 0;
+
+    var restoredCount = 0;
+    for (final cp in checkpoints) {
+      final file = PathGuard.resolveSafeFile(
+        projectRoot: projectRoot,
+        relativePath: cp.filePath,
+      );
+      if (cp.previousContent == null) {
+        if (file.existsSync()) {
+          await file.delete();
+        }
+      } else {
+        if (!file.parent.existsSync()) {
+          file.parent.createSync(recursive: true);
+        }
+        await file.writeAsString(cp.previousContent!);
+      }
+      restoredCount++;
+    }
+    return restoredCount;
+  }
+
   Future<Project> createProjectFromStarter(StarterAppTemplate starter) async {
     final id = _uuid.v4();
     final root = await projectRootFor(id);

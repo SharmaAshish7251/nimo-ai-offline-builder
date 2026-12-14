@@ -15,6 +15,7 @@ import '../../core/services/notifications_service.dart';
 import '../../data/catalog/model_catalog.dart';
 import '../../data/models/entities.dart';
 import '../../state/app_providers.dart';
+import '../widgets/markdown_message_view.dart';
 import '../widgets/milestone_card.dart';
 import '../widgets/nimo_popups.dart';
 import '../widgets/nimo_toast.dart';
@@ -115,6 +116,11 @@ class _ChatTabState extends ConsumerState<ChatTab> {
             : AssistantMode.chat);
     final isBuilder = mode == AssistantMode.builder;
 
+    if (isBuilder && !(await _ensureCloudBuilderConsent())) {
+      return;
+    }
+    if (!mounted) return;
+
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       if (isBuilder) {
         await _ensureBuilderPermissions();
@@ -146,6 +152,10 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   }
 
   Future<void> _openPromptInBuilder(String userPrompt) async {
+    if (!(await _ensureCloudBuilderConsent())) {
+      return;
+    }
+    if (!mounted) return;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       await _ensureBuilderPermissions();
       if (!mounted) return;
@@ -161,6 +171,48 @@ class _ChatTabState extends ConsumerState<ChatTab> {
         .read(workspaceProvider.notifier)
         .openInBuilderFromChat(userPrompt, framework: framework);
     _scrollToBottom();
+  }
+
+  Future<bool> _ensureCloudBuilderConsent() async {
+    final activeCustom = ref
+        .read(customProvidersProvider)
+        .where((p) => p.isActive)
+        .firstOrNull;
+    if (activeCustom == null || activeCustom.isLocalNetworkEndpoint) {
+      return true;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final consentKey = 'nimo_cloud_builder_consent_${activeCustom.id}';
+    if (prefs.getBool(consentKey) == true) {
+      return true;
+    }
+    if (!mounted) return false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Send project code to cloud API?'),
+        content: Text(
+          'Builder mode is active with "${activeCustom.label}" '
+          '(${activeCustom.baseUrl}). Your prompt and current project files '
+          'will be sent to this external provider using your API key.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Send to Cloud'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await prefs.setBool(consentKey, true);
+      return true;
+    }
+    return false;
   }
 
   bool _looksLikeBuildRequest(String userPrompt, String replyContent) {
@@ -394,6 +446,13 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   Widget build(BuildContext context) {
     final ws = ref.watch(workspaceProvider);
     final strings = ref.watch(stringsProvider);
+    final activeCustom = ref
+        .watch(customProvidersProvider)
+        .where((p) => p.isActive)
+        .firstOrNull;
+    final hasLocalDownloaded = ref
+        .watch(modelsProvider)
+        .any((m) => m.isDownloaded);
     final scheme = Theme.of(context).colorScheme;
 
     return Container(
@@ -474,6 +533,22 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                               .read(workspaceProvider.notifier)
                               .regenerateFor(msg.id);
                         },
+                        onRetryOffline:
+                            msg.status == MessageStatus.error &&
+                                hasLocalDownloaded &&
+                                (activeCustom != null ||
+                                    msg.content.contains('API error') ||
+                                    msg.content.contains('timed out'))
+                            ? () {
+                                HapticFeedback.selectionClick();
+                                ref
+                                    .read(workspaceProvider.notifier)
+                                    .regenerateFor(
+                                      msg.id,
+                                      forceOfflineLocal: true,
+                                    );
+                              }
+                            : null,
                       );
                     },
                   ),
@@ -509,8 +584,12 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                           Expanded(
                             child: Text(
                               ws.workspaceSection == WorkspaceSection.builder
-                                  ? 'Builder • Creates offline app files'
-                                  : 'Chats • General offline Q&A (no code context)',
+                                  ? (activeCustom != null
+                                        ? 'Builder • ${activeCustom.label}'
+                                        : 'Builder • Creates offline app files')
+                                  : (activeCustom != null
+                                        ? 'Chats • ${activeCustom.label}'
+                                        : 'Chats • General offline Q&A (no code context)'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.labelSmall
@@ -861,6 +940,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onFollowUpTap,
     required this.onCopy,
     required this.onRegenerate,
+    this.onRetryOffline,
   });
 
   final ChatMessage message;
@@ -876,6 +956,7 @@ class _MessageBubble extends StatelessWidget {
   final ValueChanged<String> onFollowUpTap;
   final VoidCallback onCopy;
   final VoidCallback onRegenerate;
+  final VoidCallback? onRetryOffline;
 
   @override
   Widget build(BuildContext context) {
@@ -933,9 +1014,10 @@ class _MessageBubble extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (message.content.isNotEmpty)
-                SelectableText(
-                  isStreamingLast ? '${message.content} ▌' : message.content,
-                  style: Theme.of(
+                MarkdownMessageView(
+                  content: message.content,
+                  isStreaming: isStreamingLast,
+                  textStyle: Theme.of(
                     context,
                   ).textTheme.bodyMedium?.copyWith(height: 1.45),
                 )
@@ -974,6 +1056,7 @@ class _MessageBubble extends StatelessWidget {
                             _formatResponseTime(
                               message.responseTimeMs!,
                               message.firstTokenMs,
+                              message.tokenCount,
                             ),
                             style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(color: scheme.onSurfaceVariant),
@@ -1029,6 +1112,36 @@ class _MessageBubble extends StatelessWidget {
                                 'Retry',
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (!isGeneratingAny && onRetryOffline != null)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: onRetryOffline,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              FaIcon(
+                                FontAwesomeIcons.microchip,
+                                size: 11,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Retry Offline',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                               ),
                             ],
                           ),
@@ -1100,16 +1213,24 @@ class _MessageBubble extends StatelessWidget {
     return steps;
   }
 
-  String _formatResponseTime(int totalMs, int? firstTokenMs) {
+  String _formatResponseTime(
+    int totalMs,
+    int? firstTokenMs,
+    int? tokenCount,
+  ) {
     String fmt(int ms) {
       if (ms < 1000) return '${ms}ms';
       return '${(ms / 1000).toStringAsFixed(1)}s';
     }
 
+    final parts = <String>[fmt(totalMs)];
     if (firstTokenMs != null && firstTokenMs > 0) {
-      return '${fmt(totalMs)} • 1st token ${fmt(firstTokenMs)}';
+      parts.add('1st token ${fmt(firstTokenMs)}');
     }
-    return fmt(totalMs);
+    if (tokenCount != null && tokenCount > 0) {
+      parts.add('$tokenCount tokens');
+    }
+    return parts.join(' • ');
   }
 }
 
