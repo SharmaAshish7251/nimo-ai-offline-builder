@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -770,6 +770,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
   StreamSubscription<InferenceTokenEvent>? _tokenSub;
   StreamSubscription<Map<String, dynamic>>? _actionSub;
+  AppLifecycleListener? _lifecycleListener;
   Timer? _batchTimer;
   final StringBuffer _pendingBatch = StringBuffer();
   final Stopwatch _genStopwatch = Stopwatch();
@@ -778,7 +779,17 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
   @override
   WorkspaceState build() {
+    _lifecycleListener = AppLifecycleListener(
+      onResume: () {
+        if (state.isGenerating ||
+            state.streamingMessageId != null ||
+            state.messages.any((m) => m.status == MessageStatus.streaming)) {
+          _recoverSessionFromJournal(isInitialLaunch: false);
+        }
+      },
+    );
     ref.onDispose(() {
+      _lifecycleListener?.dispose();
       _tokenSub?.cancel();
       _actionSub?.cancel();
       _batchTimer?.cancel();
@@ -834,6 +845,10 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         selectTab(2);
       }
     });
+    await _recoverSessionFromJournal(isInitialLaunch: true);
+  }
+
+  Future<void> _recoverSessionFromJournal({required bool isInitialLaunch}) async {
     final status = await NativeBridge.instance.getServiceStatus();
     final sessionsDir = status?['sessionsDir'] as String?;
     final activeSessionId = status?['activeSessionId'] as String?;
@@ -845,7 +860,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         )
         .lastOrNull;
     final sessionId =
-        (isRunning ? activeSessionId : null) ?? streamingMessage?.id;
+        (isRunning ? activeSessionId : null) ??
+        state.streamingMessageId ??
+        streamingMessage?.id;
 
     if (sessionId == null ||
         sessionId.isEmpty ||
@@ -855,20 +872,27 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     }
 
     final message = state.messages.where((m) => m.id == sessionId).firstOrNull;
-    _latestSeq = message?.lastAckedSeq ?? 0;
-    _genStopwatch
-      ..reset()
-      ..start();
-    _firstTokenMs = null;
-    _parser.reset();
-    _loopDetector.reset();
-    _appliedEditKeys.clear();
-    _pendingBatch.clear();
-    state = state.copyWith(
-      isGenerating: isRunning,
-      streamingMessageId: sessionId,
-      isBuilderTurn: message?.writtenFiles.isNotEmpty == true,
-    );
+    final isBuilderSession =
+        (state.activeProject != null &&
+            state.activeProject!.type != ProjectType.chatOnly) ||
+        message?.writtenFiles.isNotEmpty == true;
+
+    if (isInitialLaunch) {
+      _latestSeq = message?.lastAckedSeq ?? 0;
+      _genStopwatch
+        ..reset()
+        ..start();
+      _firstTokenMs = null;
+      _parser.reset();
+      _loopDetector.reset();
+      _appliedEditKeys.clear();
+      _pendingBatch.clear();
+      state = state.copyWith(
+        isGenerating: isRunning,
+        streamingMessageId: sessionId,
+        isBuilderTurn: isBuilderSession,
+      );
+    }
 
     final events = await NativeBridge.instance.replaySessionJournal(
       journalPath: p.join(sessionsDir, '$sessionId.jsonl'),
@@ -879,19 +903,35 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       _onTokenEvent(event);
     }
 
-    if (!isRunning && events.isNotEmpty) {
-      final doneEvent = events.where((event) => event.isDone).lastOrNull;
-      if (doneEvent == null) {
+    final doneEvent = events.where((event) => event.isDone).lastOrNull;
+    if (doneEvent == null && _pendingBatch.isNotEmpty) {
+      _batchTimer?.cancel();
+      _batchTimer = null;
+      _flushBatch();
+    }
+
+    if (!isRunning && doneEvent == null) {
+      final currentMsg = state.messages
+          .where((m) => m.id == sessionId)
+          .firstOrNull;
+      final recoveredPartial = currentMsg != null && isBuilderSession
+          ? SentinelStreamParser.recoverCodeFences(
+              currentMsg.content,
+              framework: state.activeProject?.framework ?? 'html',
+            )
+          : const <String, String>{};
+      if (isBuilderSession &&
+          (recoveredPartial.isNotEmpty ||
+              (currentMsg?.writtenFiles.isNotEmpty ?? false))) {
+        await _completeStream(isStopped: true);
+      } else if (events.isNotEmpty || streamingMessage != null) {
         await _markRecoveredGenerationStopped(
           sessionId,
-          'Generation stopped when the app was closed.',
+          events.isNotEmpty
+              ? 'Generation stopped when the app was closed.'
+              : 'Generation did not finish before the app was closed.',
         );
       }
-    } else if (!isRunning && events.isEmpty && streamingMessage != null) {
-      await _markRecoveredGenerationStopped(
-        sessionId,
-        'Generation did not finish before the app was closed.',
-      );
     }
   }
 
@@ -1684,11 +1724,17 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         );
         final finalMessages = state.messages.map((m) {
           if (m.id != msgId) return m;
-          final nextContent = error != null && m.content.isEmpty
+          final trimmedContent = m.content.trim();
+          final onlyEmptyFence = RegExp(
+            r'^```[a-zA-Z0-9_+-]*\s*$',
+          ).hasMatch(trimmedContent);
+          final nextContent = error != null && trimmedContent.isEmpty
               ? error
               : (recoveredCode && writtenFiles.isNotEmpty
                     ? 'Created ${writtenFiles.length} project files in Documents/NimoAI/$docsSubfolder.'
-                    : m.content);
+                    : (onlyEmptyFence && !recoveredCode && writtenFiles.isEmpty
+                          ? 'The model stopped before generating code files. Tap Retry to try again.'
+                          : m.content));
           return m.copyWith(
             content: nextContent,
             writtenFiles: writtenFiles,

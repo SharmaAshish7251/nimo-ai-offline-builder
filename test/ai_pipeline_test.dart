@@ -33,6 +33,17 @@ All done!
     );
 
     test(
+      'strips stray markdown fence wrappers left around sentinel tags',
+      () {
+        const sample =
+            'Here is your Kotlin app:\n```xml\n<nimo_file path="MainActivity.kt">\nclass MainActivity {}\n</nimo_file>\n```';
+        final snapshot = SentinelStreamParser.parseFull(sample);
+        expect(snapshot.files['MainActivity.kt']?.content, 'class MainActivity {}');
+        expect(snapshot.chatProse, 'Here is your Kotlin app:');
+      },
+    );
+
+    test(
       'incremental addChunk matches parseFull across multi-chunk streams',
       () {
         final parser = SentinelStreamParser();

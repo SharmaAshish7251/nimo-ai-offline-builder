@@ -79,7 +79,8 @@ class SentinelStreamParser {
 
     final mergedFiles = Map<String, ParsedFileUpdate>.from(_committedFiles)
       ..addAll(tailSnap.files);
-    final prose = '${_committedProse.toString()}${tailSnap.chatProseRaw}'.trim();
+    final rawProse = '${_committedProse.toString()}${tailSnap.chatProseRaw}';
+    final prose = _cleanProse(rawProse, hasFiles: mergedFiles.isNotEmpty);
     return StreamParseSnapshot(
       chatProse: prose,
       activeFilePath: tailSnap.activeFilePath,
@@ -91,11 +92,29 @@ class SentinelStreamParser {
   static StreamParseSnapshot parseFull(String raw) {
     final res = _parseSlice(raw, 0);
     return StreamParseSnapshot(
-      chatProse: res.chatProseRaw.trim(),
+      chatProse: _cleanProse(
+        res.chatProseRaw,
+        hasFiles: res.files.isNotEmpty,
+      ),
       activeFilePath: res.activeFilePath,
       activeFileLines: res.activeFileLines,
       files: res.files,
     );
+  }
+
+  static String _cleanProse(String rawProse, {required bool hasFiles}) {
+    var out = rawProse;
+    if (hasFiles) {
+      out = out.replaceAll(
+        RegExp(r'```[a-zA-Z0-9_+-]*\s*```', multiLine: true),
+        '',
+      );
+      out = out.replaceAll(
+        RegExp(r'^\s*```[a-zA-Z0-9_+-]*\s*$', multiLine: true),
+        '',
+      );
+    }
+    return out.trim();
   }
 
   static ({
