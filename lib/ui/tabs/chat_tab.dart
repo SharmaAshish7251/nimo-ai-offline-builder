@@ -622,11 +622,8 @@ class _ChatTabState extends ConsumerState<ChatTab> {
               child: Container(
                 padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
                 decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+                  color: scheme.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(22),
-                  border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.45),
-                  ),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1062,14 +1059,11 @@ class _MessageBubble extends StatelessWidget {
         ),
       ),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 14, right: 20),
+        margin: const EdgeInsets.only(bottom: 14, right: 16),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+          color: scheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: scheme.outlineVariant.withValues(alpha: 0.4),
-          ),
         ),
         child: AnimatedSize(
           duration: const Duration(milliseconds: 140),
@@ -1233,6 +1227,8 @@ class _MessageBubble extends StatelessWidget {
                   runSpacing: 6,
                   children: message.followUpChips.map((chip) {
                     return ActionChip(
+                      side: BorderSide.none,
+                      backgroundColor: scheme.surfaceContainerHigh,
                       avatar: FaIcon(
                         FontAwesomeIcons.wandMagicSparkles,
                         size: 11,

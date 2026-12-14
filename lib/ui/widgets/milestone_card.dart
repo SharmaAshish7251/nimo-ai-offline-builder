@@ -32,74 +32,84 @@ class LiveMilestoneCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isComplete
-              ? scheme.primary.withValues(alpha: 0.4)
-              : scheme.outlineVariant.withValues(alpha: 0.5),
-        ),
-      ),
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ...steps.map(
-            (step) => Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 20,
-                    child: Center(
-                      child: step.isDone
-                          ? FaIcon(
-                              FontAwesomeIcons.circleCheck,
-                              size: 14,
-                              color: scheme.primary,
-                            )
-                          : step.isActive
-                          ? SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: scheme.primary,
-                              ),
-                            )
-                          : FaIcon(
-                              FontAwesomeIcons.circle,
-                              size: 10,
-                              color: scheme.outline,
+          Container(
+            padding: const EdgeInsets.only(left: 12),
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(
+                  color: isComplete
+                      ? scheme.primary.withValues(alpha: 0.55)
+                      : scheme.outlineVariant.withValues(alpha: 0.6),
+                  width: 2,
+                ),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: steps
+                  .map(
+                    (step) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3.5),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            child: Center(
+                              child: step.isDone
+                                  ? FaIcon(
+                                      FontAwesomeIcons.circleCheck,
+                                      size: 13,
+                                      color: scheme.primary,
+                                    )
+                                  : step.isActive
+                                  ? SizedBox(
+                                      width: 11,
+                                      height: 11,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: scheme.primary,
+                                      ),
+                                    )
+                                  : FaIcon(
+                                      FontAwesomeIcons.circle,
+                                      size: 9,
+                                      color: scheme.outline,
+                                    ),
                             ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      step.label,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontWeight: step.isActive
-                            ? FontWeight.w600
-                            : FontWeight.w400,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              step.label,
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(
+                                    fontSize: 13.5,
+                                    fontWeight: step.isActive
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                  ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
-                ],
-              ),
+                  )
+                  .toList(),
             ),
           ),
           if (isComplete) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
-                  child: FilledButton.icon(
+                  child: FilledButton.tonalIcon(
                     onPressed: onOpenPreview,
-                    icon: const FaIcon(FontAwesomeIcons.play, size: 13),
+                    icon: const FaIcon(FontAwesomeIcons.play, size: 12),
                     label: const Text('Open Preview'),
                   ),
                 ),
@@ -107,13 +117,13 @@ class LiveMilestoneCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
                     onPressed: onOpenCode,
-                    icon: const FaIcon(FontAwesomeIcons.code, size: 13),
+                    icon: const FaIcon(FontAwesomeIcons.code, size: 12),
                     label: const Text('Code'),
                   ),
                 ],
                 if (onDownloadZip != null) ...[
                   const SizedBox(width: 6),
-                  IconButton.outlined(
+                  IconButton.filledTonal(
                     tooltip: 'Compress & Download ZIP',
                     onPressed: onDownloadZip,
                     icon: const FaIcon(FontAwesomeIcons.fileZipper, size: 14),
