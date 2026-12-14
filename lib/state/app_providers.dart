@@ -647,10 +647,13 @@ class InboxController extends Notifier<List<NotificationInboxItem>> {
   }
 }
 
+enum WorkspaceSection { chat, builder }
+
 class WorkspaceState {
   const WorkspaceState({
     this.projects = const [],
     this.activeProject,
+    this.workspaceSection = WorkspaceSection.chat,
     this.activeTab = 0,
     this.hasUnreadCode = false,
     this.hasUnreadPreview = false,
@@ -673,6 +676,7 @@ class WorkspaceState {
 
   final List<Project> projects;
   final Project? activeProject;
+  final WorkspaceSection workspaceSection;
   final int activeTab; // 0: Chat, 1: Code, 2: Preview
   final bool hasUnreadCode;
   final bool hasUnreadPreview;
@@ -696,6 +700,7 @@ class WorkspaceState {
     List<Project>? projects,
     Project? activeProject,
     bool clearActiveProject = false,
+    WorkspaceSection? workspaceSection,
     int? activeTab,
     bool? hasUnreadCode,
     bool? hasUnreadPreview,
@@ -703,6 +708,7 @@ class WorkspaceState {
     Map<String, String>? files,
     Map<String, String>? previousFiles,
     String? activeFilePath,
+    bool clearActiveFilePath = false,
     bool? isGenerating,
     String? activeStreamingFile,
     bool clearStreamingFile = false,
@@ -722,13 +728,16 @@ class WorkspaceState {
       activeProject: clearActiveProject
           ? null
           : (activeProject ?? this.activeProject),
+      workspaceSection: workspaceSection ?? this.workspaceSection,
       activeTab: activeTab ?? this.activeTab,
       hasUnreadCode: hasUnreadCode ?? this.hasUnreadCode,
       hasUnreadPreview: hasUnreadPreview ?? this.hasUnreadPreview,
       messages: messages ?? this.messages,
       files: files ?? this.files,
       previousFiles: previousFiles ?? this.previousFiles,
-      activeFilePath: activeFilePath ?? this.activeFilePath,
+      activeFilePath: clearActiveFilePath
+          ? null
+          : (activeFilePath ?? this.activeFilePath),
       isGenerating: isGenerating ?? this.isGenerating,
       activeStreamingFile: clearStreamingFile
           ? null
@@ -778,14 +787,46 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     return const WorkspaceState();
   }
 
+  static const _lastActiveProjectKey = 'nimo_last_active_project_id';
+
   Future<void> _init() async {
     NativeBridge.instance.initNativeLogListener();
-    final projects = await AppDatabase.instance.listProjects();
+    var projects = await AppDatabase.instance.listProjects();
+    final legacyChatMsgs = await AppDatabase.instance.listMessages(
+      '__nimo_chat__',
+    );
+    if (legacyChatMsgs.isNotEmpty &&
+        !projects.any((p) => p.type == ProjectType.chatOnly)) {
+      final migratedChat = Project(
+        id: '__nimo_chat__',
+        name: 'General Chat',
+        type: ProjectType.chatOnly,
+        framework: 'chat',
+        packageId: 'com.nimo.chat',
+        rootPath: '',
+        createdAt: legacyChatMsgs.first.createdAt,
+        updatedAt: legacyChatMsgs.last.createdAt,
+      );
+      await AppDatabase.instance.upsertProject(migratedChat);
+      projects = await AppDatabase.instance.listProjects();
+    }
+
     if (projects.isNotEmpty) {
-      await openProject(projects.first);
+      String? lastId;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        lastId = prefs.getString(_lastActiveProjectKey);
+      } catch (_) {}
+      final target =
+          projects.where((p) => p.id == lastId).firstOrNull ?? projects.first;
+      await openProject(target);
     } else {
-      final chatMsgs = await AppDatabase.instance.listMessages('__nimo_chat__');
-      state = state.copyWith(projects: projects, messages: chatMsgs);
+      state = state.copyWith(
+        projects: projects,
+        workspaceSection: WorkspaceSection.chat,
+        assistantMode: AssistantMode.chat,
+        activeTab: 0,
+      );
     }
     _tokenSub = NativeBridge.instance.tokenStream.listen(_onTokenEvent);
     _actionSub = NativeBridge.instance.notificationActionStream.listen((evt) {
@@ -917,6 +958,88 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     state = state.copyWith(clearPreviewError: true);
   }
 
+  Future<void> _rememberLastProjectId(String? projectId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (projectId == null || projectId.isEmpty) {
+        await prefs.remove(_lastActiveProjectKey);
+      } else {
+        await prefs.setString(_lastActiveProjectKey, projectId);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> switchWorkspaceSection(WorkspaceSection section) async {
+    if (state.isGenerating) return;
+    if (section == WorkspaceSection.chat) {
+      final chats = state.projects
+          .where((p) => p.type == ProjectType.chatOnly)
+          .toList();
+      if (state.activeProject?.type == ProjectType.chatOnly) {
+        selectTab(0);
+        return;
+      }
+      if (chats.isNotEmpty) {
+        await openProject(chats.first);
+      } else {
+        await startNewChat();
+      }
+    } else {
+      final builders = state.projects
+          .where((p) => p.type != ProjectType.chatOnly)
+          .toList();
+      if (state.activeProject != null &&
+          state.activeProject!.type != ProjectType.chatOnly) {
+        return;
+      }
+      if (builders.isNotEmpty) {
+        await openProject(builders.first);
+      } else {
+        await startNewBuilderDraft();
+      }
+    }
+  }
+
+  Future<void> startNewChat() async {
+    if (state.isGenerating) return;
+    _autoFixGuard.reset();
+    _appliedEditKeys.clear();
+    state = state.copyWith(
+      clearActiveProject: true,
+      workspaceSection: WorkspaceSection.chat,
+      assistantMode: AssistantMode.chat,
+      activeTab: 0,
+      messages: const [],
+      files: const {},
+      previousFiles: const {},
+      clearActiveFilePath: true,
+      hasUnreadCode: false,
+      hasUnreadPreview: false,
+      clearPreviewError: true,
+    );
+    await _rememberLastProjectId(null);
+  }
+
+  Future<void> startNewBuilderDraft() async {
+    if (state.isGenerating) return;
+    _autoFixGuard.reset();
+    _appliedEditKeys.clear();
+    state = state.copyWith(
+      clearActiveProject: true,
+      workspaceSection: WorkspaceSection.builder,
+      assistantMode: AssistantMode.builder,
+      activeTab: 0,
+      messages: const [],
+      files: const {},
+      previousFiles: const {},
+      clearActiveFilePath: true,
+      hasUnreadCode: false,
+      hasUnreadPreview: false,
+      clearPreviewError: true,
+    );
+    await _rememberLastProjectId(null);
+  }
+
   Future<void> startNewBlankProject() async {
     final id = _uuid.v4();
     final root = await ProjectWorkspace.instance.projectRootFor(id);
@@ -936,6 +1059,19 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     selectTab(0);
   }
 
+  Future<void> openInBuilderFromChat(
+    String userPrompt, {
+    String? framework,
+  }) async {
+    if (state.isGenerating) return;
+    await startNewBuilderDraft();
+    await sendPrompt(
+      userPrompt,
+      overrideMode: AssistantMode.builder,
+      framework: framework,
+    );
+  }
+
   Future<void> launchStarterApp(StarterAppTemplate starter) async {
     final project = await ProjectWorkspace.instance.createProjectFromStarter(
       starter,
@@ -953,21 +1089,31 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   Future<void> openProject(Project project) async {
     final projects = await AppDatabase.instance.listProjects();
     final messages = await AppDatabase.instance.listMessages(project.id);
-    final files = await ProjectWorkspace.instance.readProjectFiles(
-      project.rootPath,
-    );
+    final isChatOnly = project.type == ProjectType.chatOnly;
+    final files = isChatOnly
+        ? const <String, String>{}
+        : await ProjectWorkspace.instance.readProjectFiles(project.rootPath);
     _autoFixGuard.reset();
     _appliedEditKeys.clear();
+    await _rememberLastProjectId(project.id);
 
     state = state.copyWith(
       projects: projects,
       activeProject: project,
+      workspaceSection: isChatOnly
+          ? WorkspaceSection.chat
+          : WorkspaceSection.builder,
+      assistantMode: isChatOnly ? AssistantMode.chat : AssistantMode.builder,
+      activeTab: isChatOnly ? 0 : state.activeTab,
       messages: messages,
       files: files,
       previousFiles: files,
       activeFilePath: files.containsKey('index.html')
           ? 'index.html'
           : (files.keys.isNotEmpty ? files.keys.first : null),
+      clearActiveFilePath: files.isEmpty,
+      hasUnreadCode: false,
+      hasUnreadPreview: false,
       previewVersion: state.previewVersion + 1,
       clearPreviewError: true,
     );
@@ -1006,16 +1152,29 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   Future<void> deleteProject(Project project) async {
-    await ProjectWorkspace.instance.deleteProjectRoot(
-      projectId: project.id,
-      projectRoot: project.rootPath,
-    );
+    if (project.type != ProjectType.chatOnly && project.rootPath.isNotEmpty) {
+      await ProjectWorkspace.instance.deleteProjectRoot(
+        projectId: project.id,
+        projectRoot: project.rootPath,
+      );
+    }
     await AppDatabase.instance.deleteProject(project.id);
     final remaining = await AppDatabase.instance.listProjects();
-    if (remaining.isNotEmpty) {
-      await openProject(remaining.first);
+    final sameSection = remaining
+        .where(
+          (p) => project.type == ProjectType.chatOnly
+              ? p.type == ProjectType.chatOnly
+              : p.type != ProjectType.chatOnly,
+        )
+        .toList();
+    if (sameSection.isNotEmpty) {
+      await openProject(sameSection.first);
+    } else if (project.type == ProjectType.chatOnly) {
+      state = state.copyWith(projects: remaining);
+      await startNewChat();
     } else {
-      state = WorkspaceState(projects: remaining);
+      state = state.copyWith(projects: remaining);
+      await startNewBuilderDraft();
     }
   }
 
@@ -1094,11 +1253,14 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     final text = rawPrompt.trim();
     if (text.isEmpty || state.isGenerating) return;
 
-    final mode = overrideMode ?? state.assistantMode;
+    final mode = overrideMode ??
+        (state.workspaceSection == WorkspaceSection.builder
+            ? AssistantMode.builder
+            : AssistantMode.chat);
     final isBuilder = mode == AssistantMode.builder;
 
     var project = state.activeProject;
-    if (isBuilder && project == null) {
+    if (isBuilder && (project == null || project.type == ProjectType.chatOnly)) {
       final id = _uuid.v4();
       final root = await ProjectWorkspace.instance.projectRootFor(id);
       final now = DateTime.now();
@@ -1115,6 +1277,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         updatedAt: now,
       );
       await AppDatabase.instance.upsertProject(project);
+      await _rememberLastProjectId(project.id);
     } else if (isBuilder &&
         project != null &&
         state.files.isEmpty &&
@@ -1127,9 +1290,26 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         updatedAt: DateTime.now(),
       );
       await AppDatabase.instance.upsertProject(project);
+      await _rememberLastProjectId(project.id);
+    } else if (!isBuilder &&
+        (project == null || project.type != ProjectType.chatOnly)) {
+      final id = _uuid.v4();
+      final now = DateTime.now();
+      project = Project(
+        id: id,
+        name: _deriveTitle(text),
+        type: ProjectType.chatOnly,
+        framework: 'chat',
+        packageId: 'com.nimo.chat.${id.substring(0, 6)}',
+        rootPath: '',
+        createdAt: now,
+        updatedAt: now,
+      );
+      await AppDatabase.instance.upsertProject(project);
+      await _rememberLastProjectId(project.id);
     }
 
-    final conversationId = project?.id ?? '__nimo_chat__';
+    final conversationId = project!.id;
 
     final userMsg = ChatMessage(
       id: _uuid.v4(),
@@ -1166,7 +1346,12 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     state = state.copyWith(
       projects: projects,
       activeProject: project,
-      previousFiles: Map<String, String>.from(state.files),
+      workspaceSection: isBuilder
+          ? WorkspaceSection.builder
+          : WorkspaceSection.chat,
+      previousFiles: isBuilder
+          ? Map<String, String>.from(state.files)
+          : const {},
       messages: [...state.messages, userMsg, assistantMsg],
       isGenerating: true,
       isBuilderTurn: isBuilder,
@@ -1201,7 +1386,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     final prompt = isBuilder
         ? PromptBuilder.buildBuilderPrompt(
             tier: profile.tier,
-            project: project!,
+            project: project,
             projectFiles: state.files,
             activeFilePath: state.activeFilePath,
             userInstruction: text,
@@ -1227,6 +1412,8 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       maxTokens: isBuilder
           ? (profile.tier == DeviceRamTier.low4Gb ? 1200 : 2500)
           : (profile.tier == DeviceRamTier.low4Gb ? 512 : 1024),
+      taskTitle: isBuilder ? project.name : _deriveTitle(text),
+      taskMode: isBuilder ? 'builder' : 'chat',
     );
     if (!started) {
       AppLogger.instance.error(
@@ -1397,7 +1584,16 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         for (final m in finalMessages.where((m) => m.id == msgId)) {
           await AppDatabase.instance.upsertMessage(m);
         }
+        var refreshedProjects = state.projects;
+        var touchedProject = project;
+        if (project != null) {
+          touchedProject = project.copyWith(updatedAt: DateTime.now());
+          await AppDatabase.instance.upsertProject(touchedProject);
+          refreshedProjects = await AppDatabase.instance.listProjects();
+        }
         state = state.copyWith(
+          projects: refreshedProjects,
+          activeProject: touchedProject,
           messages: finalMessages,
           isGenerating: false,
           clearStreamingFile: true,

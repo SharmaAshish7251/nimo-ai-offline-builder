@@ -11,10 +11,12 @@ import 'package:speech_to_text/speech_to_text.dart';
 
 import '../../core/ai/prompt_builder.dart';
 import '../../core/services/native_bridge.dart';
+import '../../core/services/notifications_service.dart';
 import '../../data/catalog/model_catalog.dart';
 import '../../data/models/entities.dart';
 import '../../state/app_providers.dart';
 import '../widgets/milestone_card.dart';
+import '../widgets/nimo_popups.dart';
 import '../widgets/nimo_toast.dart';
 
 class ChatTab extends ConsumerStatefulWidget {
@@ -106,19 +108,27 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     bool clearInput = false,
   }) async {
     final workspace = ref.read(workspaceProvider);
-    final mode = overrideMode ?? workspace.assistantMode;
+    final mode =
+        overrideMode ??
+        (workspace.workspaceSection == WorkspaceSection.builder
+            ? AssistantMode.builder
+            : AssistantMode.chat);
     final isBuilder = mode == AssistantMode.builder;
 
-    if (isBuilder &&
-        !kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.android) {
-      await _ensureBuilderPermissions();
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      if (isBuilder) {
+        await _ensureBuilderPermissions();
+      } else {
+        await _ensureNotificationPermission();
+      }
       if (!mounted) return;
     }
 
     String? framework;
     if (isBuilder &&
-        (workspace.activeProject == null || workspace.files.isEmpty) &&
+        (workspace.activeProject == null ||
+            workspace.activeProject!.type == ProjectType.chatOnly ||
+            workspace.files.isEmpty) &&
         !_mentionsFramework(text)) {
       framework = await _showFrameworkPicker();
       if (!mounted || framework == null) return;
@@ -135,7 +145,70 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     _scrollToBottom();
   }
 
+  Future<void> _openPromptInBuilder(String userPrompt) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      await _ensureBuilderPermissions();
+      if (!mounted) return;
+    }
+    String? framework;
+    if (!_mentionsFramework(userPrompt)) {
+      framework = await _showFrameworkPicker();
+      if (!mounted || framework == null) return;
+    }
+    if (!mounted) return;
+    HapticFeedback.lightImpact();
+    await ref
+        .read(workspaceProvider.notifier)
+        .openInBuilderFromChat(userPrompt, framework: framework);
+    _scrollToBottom();
+  }
+
+  bool _looksLikeBuildRequest(String userPrompt, String replyContent) {
+    final lower = userPrompt.toLowerCase();
+    const buildWords = [
+      'build ',
+      'create ',
+      'make ',
+      'generate ',
+      'web app',
+      'website',
+      'landing page',
+      'flutter',
+      'react',
+      'next.js',
+      'nextjs',
+      'html',
+      'app with',
+      'tracker',
+      'calculator',
+      'dashboard',
+    ];
+    return buildWords.any(lower.contains) || replyContent.contains('```');
+  }
+
+  Future<void> _ensureNotificationPermission() async {
+    final prompted = await NotificationsService.instance
+        .hasPromptedPermission();
+    if (!prompted && mounted) {
+      final allow = await showPrePermissionPopup(
+        context: context,
+        title: 'Show live background task status?',
+        message:
+            'Allow notifications so Nimo AI can display active task progress, timestamps, and completion alerts while running in the background.',
+        allowLabel: 'Allow',
+      );
+      if (allow) {
+        await NotificationsService.instance
+            .requestSystemNotificationPermission();
+      } else {
+        await NotificationsService.instance.markPermissionPrompted();
+      }
+    }
+  }
+
   Future<void> _ensureBuilderPermissions() async {
+    await _ensureNotificationPermission();
+    if (!mounted) return;
     final prefs = await SharedPreferences.getInstance();
 
     final hasMedia = await NativeBridge.instance.checkMediaStoragePermission();
@@ -348,6 +421,17 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                     itemBuilder: (ctx, index) {
                       final msg = ws.messages[index];
                       final isLast = index == ws.messages.length - 1;
+                      final prevUserPrompt =
+                          index > 0 && ws.messages[index - 1].role == 'user'
+                          ? ws.messages[index - 1].content
+                          : '';
+                      final canOpenInBuilder =
+                          ws.workspaceSection == WorkspaceSection.chat &&
+                          msg.role == 'assistant' &&
+                          !ws.isGenerating &&
+                          msg.status == MessageStatus.complete &&
+                          prevUserPrompt.isNotEmpty &&
+                          _looksLikeBuildRequest(prevUserPrompt, msg.content);
                       return _MessageBubble(
                         message: msg,
                         isStreamingLast: isLast && ws.isGenerating,
@@ -360,6 +444,9 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                             ref.read(workspaceProvider.notifier).selectTab(2),
                         onOpenCode: () =>
                             ref.read(workspaceProvider.notifier).selectTab(1),
+                        onOpenInBuilder: canOpenInBuilder
+                            ? () => _openPromptInBuilder(prevUserPrompt)
+                            : null,
                         onFollowUpTap: (chip) {
                           HapticFeedback.lightImpact();
                           ref
@@ -407,35 +494,32 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Row(
-                      children: [
-                        _ModePillToggle(
-                          mode: ws.assistantMode,
-                          chatLabel: strings.chatModeLabel,
-                          builderLabel: strings.builderModeLabel,
-                          disabled: ws.isGenerating,
-                          onChanged: (next) {
-                            HapticFeedback.selectionClick();
-                            ref
-                                .read(workspaceProvider.notifier)
-                                .setAssistantMode(next);
-                          },
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            ws.assistantMode == AssistantMode.chat
-                                ? 'Quick local answers'
-                                : 'Creates offline app files',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelSmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 2, 6, 4),
+                      child: Row(
+                        children: [
+                          FaIcon(
+                            ws.workspaceSection == WorkspaceSection.builder
+                                ? FontAwesomeIcons.hammer
+                                : FontAwesomeIcons.comments,
+                            size: 11,
+                            color: scheme.primary,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              ws.workspaceSection == WorkspaceSection.builder
+                                  ? 'Builder • Creates offline app files'
+                                  : 'Chats • General offline Q&A (no code context)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 6),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
@@ -513,100 +597,6 @@ class _ChatTabState extends ConsumerState<ChatTab> {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _ModePillToggle extends StatelessWidget {
-  const _ModePillToggle({
-    required this.mode,
-    required this.chatLabel,
-    required this.builderLabel,
-    required this.disabled,
-    required this.onChanged,
-  });
-
-  final AssistantMode mode;
-  final String chatLabel;
-  final String builderLabel;
-  final bool disabled;
-  final ValueChanged<AssistantMode> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: scheme.surface.withValues(alpha: 0.75),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _ModeOption(
-            label: chatLabel,
-            icon: FontAwesomeIcons.comments,
-            selected: mode == AssistantMode.chat,
-            onTap: disabled ? null : () => onChanged(AssistantMode.chat),
-          ),
-          _ModeOption(
-            label: builderLabel,
-            icon: FontAwesomeIcons.hammer,
-            selected: mode == AssistantMode.builder,
-            onTap: disabled ? null : () => onChanged(AssistantMode.builder),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ModeOption extends StatelessWidget {
-  const _ModeOption({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final FaIconData icon;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? scheme.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            FaIcon(
-              icon,
-              size: 11,
-              color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
-            ),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -867,6 +857,7 @@ class _MessageBubble extends StatelessWidget {
     required this.completedFiles,
     required this.onOpenPreview,
     required this.onOpenCode,
+    this.onOpenInBuilder,
     required this.onFollowUpTap,
     required this.onCopy,
     required this.onRegenerate,
@@ -881,6 +872,7 @@ class _MessageBubble extends StatelessWidget {
   final List<String> completedFiles;
   final VoidCallback onOpenPreview;
   final VoidCallback onOpenCode;
+  final VoidCallback? onOpenInBuilder;
   final ValueChanged<String> onFollowUpTap;
   final VoidCallback onCopy;
   final VoidCallback onRegenerate;
@@ -1043,6 +1035,14 @@ class _MessageBubble extends StatelessWidget {
                         ),
                       ),
                   ],
+                ),
+              ],
+              if (onOpenInBuilder != null) ...[
+                const SizedBox(height: 10),
+                FilledButton.tonalIcon(
+                  onPressed: onOpenInBuilder,
+                  icon: const FaIcon(FontAwesomeIcons.hammer, size: 12),
+                  label: const Text('Open in Builder'),
                 ),
               ],
               if (!isStreamingLast && message.followUpChips.isNotEmpty) ...[

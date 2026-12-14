@@ -279,12 +279,16 @@ class NativeBridge {
     required String sessionId,
     required String prompt,
     required int maxTokens,
+    String? taskTitle,
+    String taskMode = 'builder',
   }) async {
     try {
       final started = await _method.invokeMethod<bool>('startGeneration', {
         'sessionId': sessionId,
         'prompt': prompt,
         'maxTokens': maxTokens,
+        'taskTitle': taskTitle ?? '',
+        'taskMode': taskMode,
       });
       return started ?? false;
     } catch (_) {

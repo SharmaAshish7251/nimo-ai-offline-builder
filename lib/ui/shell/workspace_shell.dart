@@ -119,6 +119,8 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
               : scheme.error)
         : scheme.outline;
 
+    final isBuilderSection = ws.workspaceSection == WorkspaceSection.builder;
+
     return NimoToastOverlay(
       toast: toast,
       onDismiss: () => ref.read(toastProvider.notifier).dismiss(),
@@ -126,6 +128,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
         drawer: _AppDrawer(
           projects: ws.projects,
           activeProjectId: ws.activeProject?.id,
+          workspaceSection: ws.workspaceSection,
           unreadInboxCount: unreadInbox,
           errorLogsCount: errorLogsCount,
         ),
@@ -138,9 +141,40 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             ),
           ),
           titleSpacing: 4,
-          title: Text(
-            strings.appName,
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                strings.appName,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 18,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 2,
+                ),
+                decoration: BoxDecoration(
+                  color: isBuilderSection
+                      ? scheme.primaryContainer
+                      : scheme.secondaryContainer,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  isBuilderSection ? 'Builder' : 'Chats',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: isBuilderSection
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSecondaryContainer,
+                  ),
+                ),
+              ),
+            ],
           ),
           actions: [
             Padding(
@@ -180,27 +214,31 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
               ),
             ),
           ],
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(48),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-              child: _CleanTabBar(
-                activeIndex: ws.activeTab,
-                chatLabel: strings.chatTab,
-                codeLabel: strings.codeTab,
-                previewLabel: strings.previewTab,
-                hasUnreadCode: ws.hasUnreadCode,
-                hasUnreadPreview: ws.hasUnreadPreview,
-                onSelect: (idx) =>
-                    ref.read(workspaceProvider.notifier).selectTab(idx),
-              ),
-            ),
-          ),
+          bottom: isBuilderSection
+              ? PreferredSize(
+                  preferredSize: const Size.fromHeight(48),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                    child: _CleanTabBar(
+                      activeIndex: ws.activeTab,
+                      chatLabel: strings.chatTab,
+                      codeLabel: strings.codeTab,
+                      previewLabel: strings.previewTab,
+                      hasUnreadCode: ws.hasUnreadCode,
+                      hasUnreadPreview: ws.hasUnreadPreview,
+                      onSelect: (idx) =>
+                          ref.read(workspaceProvider.notifier).selectTab(idx),
+                    ),
+                  ),
+                )
+              : null,
         ),
-        body: IndexedStack(
-          index: ws.activeTab,
-          children: const [ChatTab(), CodeTab(), PreviewTab()],
-        ),
+        body: isBuilderSection
+            ? IndexedStack(
+                index: ws.activeTab,
+                children: const [ChatTab(), CodeTab(), PreviewTab()],
+              )
+            : const ChatTab(),
       ),
     );
   }
@@ -331,12 +369,14 @@ class _AppDrawer extends ConsumerStatefulWidget {
   const _AppDrawer({
     required this.projects,
     required this.activeProjectId,
+    required this.workspaceSection,
     required this.unreadInboxCount,
     required this.errorLogsCount,
   });
 
   final List<Project> projects;
   final String? activeProjectId;
+  final WorkspaceSection workspaceSection;
   final int unreadInboxCount;
   final int errorLogsCount;
 
@@ -555,6 +595,14 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
     final theme = ref.watch(themeProvider);
     final scheme = Theme.of(context).colorScheme;
 
+    final builderProjects = projects
+        .where((p) => p.type != ProjectType.chatOnly)
+        .toList();
+    final chatThreads = projects
+        .where((p) => p.type == ProjectType.chatOnly)
+        .toList();
+    final isBuilder = widget.workspaceSection == WorkspaceSection.builder;
+
     return Drawer(
       child: SafeArea(
         child: Column(
@@ -595,165 +643,148 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                    ref.read(workspaceProvider.notifier).startNewBlankProject();
-                  },
-                  icon: const FaIcon(FontAwesomeIcons.plus, size: 14),
-                  label: Text(strings.newProject),
-                ),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+              child: Column(
+                children: [
+                  ListTile(
+                    dense: true,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    selected: isBuilder,
+                    selectedTileColor: scheme.primaryContainer.withValues(
+                      alpha: 0.6,
+                    ),
+                    leading: const FaIcon(FontAwesomeIcons.hammer, size: 15),
+                    title: const Text(
+                      'Builder',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      '${builderProjects.length} app project(s)',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'New App Project',
+                      icon: const FaIcon(FontAwesomeIcons.plus, size: 13),
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        ref
+                            .read(workspaceProvider.notifier)
+                            .startNewBuilderDraft();
+                      },
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      ref
+                          .read(workspaceProvider.notifier)
+                          .switchWorkspaceSection(WorkspaceSection.builder);
+                    },
+                  ),
+                  const SizedBox(height: 4),
+                  ListTile(
+                    dense: true,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    selected: !isBuilder,
+                    selectedTileColor: scheme.secondaryContainer.withValues(
+                      alpha: 0.7,
+                    ),
+                    leading: const FaIcon(FontAwesomeIcons.comments, size: 15),
+                    title: const Text(
+                      'Chats',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      '${chatThreads.length} general chat(s)',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'New Chat',
+                      icon: const FaIcon(FontAwesomeIcons.plus, size: 13),
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        ref.read(workspaceProvider.notifier).startNewChat();
+                      },
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      ref
+                          .read(workspaceProvider.notifier)
+                          .switchWorkspaceSection(WorkspaceSection.chat);
+                    },
+                  ),
+                ],
               ),
             ),
+            const Divider(height: 8),
             Expanded(
-              child: projects.isEmpty
-                  ? const SizedBox.shrink()
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
-                          child: Text(
-                            strings.recentProjects.toUpperCase(),
-                            style: Theme.of(context).textTheme.labelSmall
-                                ?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  letterSpacing: 0.8,
-                                ),
-                          ),
-                        ),
-                        Expanded(
-                          child: ListView.builder(
-                            padding: EdgeInsets.zero,
-                            itemCount: projects.length,
-                            itemBuilder: (ctx, i) {
-                              final p = projects[i];
-                              final selected = p.id == activeProjectId;
-                              return ListTile(
-                                dense: true,
-                                selected: selected,
-                                leading: FaIcon(
-                                  p.isPinned
-                                      ? FontAwesomeIcons.thumbtack
-                                      : p.type == ProjectType.androidNative
-                                      ? FontAwesomeIcons.android
-                                      : FontAwesomeIcons.globe,
-                                  size: 14,
-                                  color: p.isPinned ? scheme.primary : null,
-                                ),
-                                title: Text(
-                                  p.name,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                trailing: PopupMenuButton<String>(
-                                  tooltip: 'Project options',
-                                  icon: const FaIcon(
-                                    FontAwesomeIcons.ellipsisVertical,
-                                    size: 13,
-                                  ),
-                                  onSelected: (action) async {
-                                    if (action == 'pin') {
-                                      await ref
-                                          .read(workspaceProvider.notifier)
-                                          .togglePinProject(p);
-                                    } else if (action == 'rename') {
-                                      final nextName = await _showStyledInputDialog(
-                                        icon: FontAwesomeIcons.penToSquare,
-                                        title: 'Rename Project',
-                                        subtitle:
-                                            'Update how this project appears in your sidebar',
-                                        hintText: 'Project name',
-                                        initialValue: p.name,
-                                        confirmLabel: 'Rename',
-                                      );
-                                      if (nextName != null &&
-                                          nextName.trim().isNotEmpty) {
-                                        await ref
-                                            .read(workspaceProvider.notifier)
-                                            .renameProject(p, nextName);
-                                      }
-                                    } else if (action == 'delete') {
-                                      final ok = await showConfirmPopup(
-                                        context: context,
-                                        title: 'Delete "${p.name}"?',
-                                        message:
-                                            'This removes the local project and its chat.',
-                                        confirmLabel: 'Delete',
-                                        destructive: true,
-                                      );
-                                      if (ok) {
-                                        await ref
-                                            .read(workspaceProvider.notifier)
-                                            .deleteProject(p);
-                                      }
-                                    }
-                                  },
-                                  itemBuilder: (_) => [
-                                    PopupMenuItem(
-                                      value: 'pin',
-                                      child: Row(
-                                        children: [
-                                          FaIcon(
-                                            FontAwesomeIcons.thumbtack,
-                                            size: 13,
-                                            color: scheme.primary,
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Text(
-                                            p.isPinned ? 'Unpin' : 'Pin to top',
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const PopupMenuItem(
-                                      value: 'rename',
-                                      child: Row(
-                                        children: [
-                                          FaIcon(
-                                            FontAwesomeIcons.pen,
-                                            size: 13,
-                                          ),
-                                          SizedBox(width: 10),
-                                          Text('Rename'),
-                                        ],
-                                      ),
-                                    ),
-                                    PopupMenuItem(
-                                      value: 'delete',
-                                      child: Row(
-                                        children: [
-                                          FaIcon(
-                                            FontAwesomeIcons.trash,
-                                            size: 13,
-                                            color: scheme.error,
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Text(
-                                            'Delete',
-                                            style: TextStyle(
-                                              color: scheme.error,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                onTap: () {
-                                  Navigator.of(context).pop();
-                                  ref
-                                      .read(workspaceProvider.notifier)
-                                      .openProject(p);
-                                },
-                              );
-                            },
-                          ),
-                        ),
-                      ],
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
+                    child: Text(
+                      'BUILDER PROJECTS',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        letterSpacing: 0.8,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
+                  ),
+                  if (builderProjects.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+                      child: Text(
+                        'No builder apps yet',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  else
+                    ...builderProjects.map(
+                      (p) => _buildDrawerItemTile(
+                        context: context,
+                        p: p,
+                        selected: p.id == activeProjectId,
+                        scheme: scheme,
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
+                    child: Text(
+                      'GENERAL CHATS',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        letterSpacing: 0.8,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (chatThreads.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+                      child: Text(
+                        'No chats yet',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  else
+                    ...chatThreads.map(
+                      (p) => _buildDrawerItemTile(
+                        context: context,
+                        p: p,
+                        selected: p.id == activeProjectId,
+                        scheme: scheme,
+                      ),
+                    ),
+                ],
+              ),
             ),
             const Divider(height: 1),
             Theme(
@@ -954,6 +985,111 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildDrawerItemTile({
+    required BuildContext context,
+    required Project p,
+    required bool selected,
+    required ColorScheme scheme,
+  }) {
+    final isChatOnly = p.type == ProjectType.chatOnly;
+    final leadingIcon = p.isPinned
+        ? FontAwesomeIcons.thumbtack
+        : isChatOnly
+        ? FontAwesomeIcons.message
+        : p.type == ProjectType.androidNative
+        ? FontAwesomeIcons.android
+        : p.type == ProjectType.flutter
+        ? FontAwesomeIcons.mobileScreen
+        : FontAwesomeIcons.globe;
+
+    return ListTile(
+      dense: true,
+      selected: selected,
+      leading: FaIcon(
+        leadingIcon,
+        size: 14,
+        color: p.isPinned ? scheme.primary : null,
+      ),
+      title: Text(p.name, overflow: TextOverflow.ellipsis),
+      trailing: PopupMenuButton<String>(
+        tooltip: isChatOnly ? 'Chat options' : 'Project options',
+        icon: const FaIcon(FontAwesomeIcons.ellipsisVertical, size: 13),
+        onSelected: (action) async {
+          if (action == 'pin') {
+            await ref.read(workspaceProvider.notifier).togglePinProject(p);
+          } else if (action == 'rename') {
+            final nextName = await _showStyledInputDialog(
+              icon: FontAwesomeIcons.penToSquare,
+              title: isChatOnly ? 'Rename Chat' : 'Rename Project',
+              subtitle: 'Update how this item appears in your sidebar',
+              hintText: isChatOnly ? 'Chat title' : 'Project name',
+              initialValue: p.name,
+              confirmLabel: 'Rename',
+            );
+            if (nextName != null && nextName.trim().isNotEmpty) {
+              await ref
+                  .read(workspaceProvider.notifier)
+                  .renameProject(p, nextName);
+            }
+          } else if (action == 'delete') {
+            final ok = await showConfirmPopup(
+              context: context,
+              title: 'Delete "${p.name}"?',
+              message: isChatOnly
+                  ? 'This removes this local chat history.'
+                  : 'This removes the local project and its chat.',
+              confirmLabel: 'Delete',
+              destructive: true,
+            );
+            if (ok) {
+              await ref.read(workspaceProvider.notifier).deleteProject(p);
+            }
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem(
+            value: 'pin',
+            child: Row(
+              children: [
+                FaIcon(
+                  FontAwesomeIcons.thumbtack,
+                  size: 13,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 10),
+                Text(p.isPinned ? 'Unpin' : 'Pin to top'),
+              ],
+            ),
+          ),
+          const PopupMenuItem(
+            value: 'rename',
+            child: Row(
+              children: [
+                FaIcon(FontAwesomeIcons.pen, size: 13),
+                SizedBox(width: 10),
+                Text('Rename'),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'delete',
+            child: Row(
+              children: [
+                FaIcon(FontAwesomeIcons.trash, size: 13, color: scheme.error),
+                const SizedBox(width: 10),
+                Text('Delete', style: TextStyle(color: scheme.error)),
+              ],
+            ),
+          ),
+        ],
+      ),
+      onTap: () {
+        Navigator.of(context).pop();
+        ref.read(workspaceProvider.notifier).openProject(p);
+      },
     );
   }
 }
