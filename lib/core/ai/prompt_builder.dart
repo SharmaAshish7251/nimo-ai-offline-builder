@@ -1,6 +1,7 @@
 import '../../data/catalog/model_catalog.dart';
 import '../../data/models/entities.dart';
 import 'memory_manager.dart';
+import 'skill_manager.dart';
 import 'symbol_indexer.dart';
 
 enum AssistantMode { chat, builder }
@@ -191,6 +192,8 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
     List<MemoryFact> memories = const [],
     String memorySummary = '',
     bool memoryEnabled = true,
+    List<AiSkill> alwaysSkills = const [],
+    List<AiSkill> perTurnSkills = const [],
   }) {
     final modelLine = activeModelName != null && activeModelName.isNotEmpty
         ? (isRemoteModel
@@ -243,6 +246,18 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
           )
         : '';
 
+    final compactSkills = !isRemoteModel && tier == DeviceRamTier.low4Gb;
+    final alwaysSkillBlock = SkillManager.formatSkillsBlock(
+      alwaysSkills,
+      compact: compactSkills,
+      isSystemBlock: true,
+    );
+    final perTurnSkillBlock = SkillManager.formatSkillsBlock(
+      perTurnSkills,
+      compact: compactSkills,
+      isSystemBlock: false,
+    );
+
     final buf = StringBuffer()
       ..writeln(systemMarker)
       ..writeln(
@@ -252,6 +267,11 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
       buf
         ..writeln()
         ..writeln(memBlock);
+    }
+    if (alwaysSkillBlock.isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln(alwaysSkillBlock);
     }
 
     buf.writeln(userMarker);
@@ -264,9 +284,13 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
         ..writeln(msg.content.trim());
     }
 
-    buf
-      ..writeln(turnUserMarker)
-      ..writeln(userMessage.trim());
+    buf.writeln(turnUserMarker);
+    if (perTurnSkillBlock.isNotEmpty) {
+      buf
+        ..writeln(perTurnSkillBlock)
+        ..writeln();
+    }
+    buf.writeln(userMessage.trim());
     return buf.toString();
   }
 
@@ -284,6 +308,8 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
     List<MemoryFact> memories = const [],
     String memorySummary = '',
     bool memoryEnabled = true,
+    List<AiSkill> alwaysSkills = const [],
+    List<AiSkill> perTurnSkills = const [],
   }) => buildTurnPrompt(
     tier: tier,
     project: project,
@@ -297,6 +323,8 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
     memories: memories,
     memorySummary: memorySummary,
     memoryEnabled: memoryEnabled,
+    alwaysSkills: alwaysSkills,
+    perTurnSkills: perTurnSkills,
   );
 
   /// Dynamic per-turn suffix appended after the immutable prefix.
@@ -313,6 +341,8 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
     List<MemoryFact> memories = const [],
     String memorySummary = '',
     bool memoryEnabled = true,
+    List<AiSkill> alwaysSkills = const [],
+    List<AiSkill> perTurnSkills = const [],
   }) {
     final prefix = buildImmutableSystemPrefix(
       tier: tier,
@@ -329,6 +359,17 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
             maxChars: isRemoteModel ? 1800 : 800,
           )
         : '';
+    final compactSkills = !isRemoteModel && tier == DeviceRamTier.low4Gb;
+    final alwaysSkillBlock = SkillManager.formatSkillsBlock(
+      alwaysSkills,
+      compact: compactSkills,
+      isSystemBlock: true,
+    );
+    final perTurnSkillBlock = SkillManager.formatSkillsBlock(
+      perTurnSkills,
+      compact: compactSkills,
+      isSystemBlock: false,
+    );
 
     final buf = StringBuffer()
       ..writeln(systemMarker)
@@ -337,6 +378,11 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
       buf
         ..writeln()
         ..writeln(memBlock);
+    }
+    if (alwaysSkillBlock.isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln(alwaysSkillBlock);
     }
     buf.writeln(userMarker);
 
@@ -402,6 +448,12 @@ Never wrap <nimo_file> or <nimo_edit> XML tags inside markdown triple-backtick f
       accentHex: matchTheme ? accentHex : null,
       projectType: project.type,
     );
+
+    if (perTurnSkillBlock.isNotEmpty) {
+      currentTurn
+        ..writeln()
+        ..writeln(perTurnSkillBlock);
+    }
 
     currentTurn
       ..writeln('\nUser request:')

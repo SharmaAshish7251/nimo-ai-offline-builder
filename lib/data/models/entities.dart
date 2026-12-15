@@ -405,3 +405,83 @@ class StarterAppTemplate {
   final String packageIdSuffix;
   final String accentColorHex;
 }
+
+enum SkillModeScope { chat, builder, both }
+
+enum SkillActivation { auto, always, manual }
+
+enum SkillSource { builtin, custom, imported }
+
+class AiSkill {
+  const AiSkill({
+    required this.id,
+    required this.slug,
+    required this.title,
+    required this.description,
+    required this.instructions,
+    required this.createdAt,
+    required this.updatedAt,
+    this.triggerKeywords = '',
+    this.compactInstructions = '',
+    this.modeScope = SkillModeScope.builder,
+    this.frameworkFilter = 'all',
+    this.activation = SkillActivation.auto,
+    this.source = SkillSource.custom,
+    this.isEnabled = true,
+  });
+
+  final String id;
+  final String slug;
+  final String title;
+  final String description;
+  final String triggerKeywords;
+  final String instructions;
+  final String compactInstructions;
+  final SkillModeScope modeScope;
+  final String frameworkFilter; // 'all' | 'html' | 'react' | 'next' | 'flutter' | 'kotlin'
+  final SkillActivation activation;
+  final SkillSource source;
+  final bool isEnabled;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  /// Picks compact rules on low-RAM local devices when available.
+  String effectiveBody({required bool compact}) {
+    if (compact && compactInstructions.trim().isNotEmpty) {
+      return compactInstructions.trim();
+    }
+    return instructions.trim();
+  }
+
+  AiSkill copyWith({
+    String? slug,
+    String? title,
+    String? description,
+    String? triggerKeywords,
+    String? instructions,
+    String? compactInstructions,
+    SkillModeScope? modeScope,
+    String? frameworkFilter,
+    SkillActivation? activation,
+    SkillSource? source,
+    bool? isEnabled,
+    DateTime? updatedAt,
+  }) {
+    return AiSkill(
+      id: id,
+      slug: slug ?? this.slug,
+      title: title ?? this.title,
+      description: description ?? this.description,
+      triggerKeywords: triggerKeywords ?? this.triggerKeywords,
+      instructions: instructions ?? this.instructions,
+      compactInstructions: compactInstructions ?? this.compactInstructions,
+      modeScope: modeScope ?? this.modeScope,
+      frameworkFilter: frameworkFilter ?? this.frameworkFilter,
+      activation: activation ?? this.activation,
+      source: source ?? this.source,
+      isEnabled: isEnabled ?? this.isEnabled,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+}

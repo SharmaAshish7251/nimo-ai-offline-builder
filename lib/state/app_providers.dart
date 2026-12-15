@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -11,6 +13,7 @@ import '../core/ai/loop_detector.dart';
 import '../core/ai/memory_manager.dart';
 import '../core/ai/prompt_builder.dart';
 import '../core/ai/sentinel_stream_parser.dart';
+import '../core/ai/skill_manager.dart';
 import '../core/l10n/app_strings.dart';
 import '../core/security/secure_vault.dart';
 import '../core/services/app_logger.dart';
@@ -752,6 +755,216 @@ class MemoryController extends Notifier<MemoryState> {
   }
 }
 
+class SkillsState {
+  const SkillsState({
+    this.enabled = true,
+    this.skills = const [],
+    this.pinnedSkillIds = const {},
+  });
+
+  final bool enabled;
+  final List<AiSkill> skills;
+  final Set<String> pinnedSkillIds;
+
+  List<AiSkill> get pinnedSkills =>
+      skills.where((s) => pinnedSkillIds.contains(s.id) && s.isEnabled).toList();
+
+  SkillsState copyWith({
+    bool? enabled,
+    List<AiSkill>? skills,
+    Set<String>? pinnedSkillIds,
+  }) {
+    return SkillsState(
+      enabled: enabled ?? this.enabled,
+      skills: skills ?? this.skills,
+      pinnedSkillIds: pinnedSkillIds ?? this.pinnedSkillIds,
+    );
+  }
+}
+
+final skillsProvider = NotifierProvider<SkillsController, SkillsState>(
+  SkillsController.new,
+);
+
+class SkillsController extends Notifier<SkillsState> {
+  static const _enabledPrefKey = 'nimo_skills_enabled';
+
+  @override
+  SkillsState build() {
+    reload();
+    return const SkillsState();
+  }
+
+  Future<void> reload() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final enabled = prefs.getBool(_enabledPrefKey) ?? true;
+      await AppDatabase.instance.seedBuiltinSkillsIfEmpty();
+      final skills = await AppDatabase.instance.listSkills();
+      final validIds = skills.map((s) => s.id).toSet();
+      final retainedPins = state.pinnedSkillIds
+          .where(validIds.contains)
+          .toSet();
+      state = SkillsState(
+        enabled: enabled,
+        skills: skills,
+        pinnedSkillIds: retainedPins,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    state = state.copyWith(enabled: enabled);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_enabledPrefKey, enabled);
+    } catch (_) {}
+  }
+
+  Future<void> toggleSkillEnabled(AiSkill skill) async {
+    await AppDatabase.instance.upsertSkill(
+      skill.copyWith(
+        isEnabled: !skill.isEnabled,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    await reload();
+  }
+
+  Future<AiSkill> saveSkill({
+    String? id,
+    required String title,
+    required String slug,
+    required String description,
+    required String triggerKeywords,
+    required String instructions,
+    String compactInstructions = '',
+    SkillModeScope modeScope = SkillModeScope.builder,
+    String frameworkFilter = 'all',
+    SkillActivation activation = SkillActivation.auto,
+    SkillSource source = SkillSource.custom,
+  }) async {
+    final now = DateTime.now();
+    final cleanSlug = SkillManager.sanitizeSlug(
+      slug.trim().isEmpty ? title : slug,
+    );
+    final existing = id == null
+        ? null
+        : state.skills.where((s) => s.id == id).firstOrNull;
+    final skill = AiSkill(
+      id: id ?? 'skill_${cleanSlug}_${now.microsecondsSinceEpoch}',
+      slug: cleanSlug,
+      title: title.trim().isEmpty ? SkillManager.deriveTitleFromSlug(cleanSlug) : title.trim(),
+      description: description.trim().isEmpty
+          ? 'Custom instructions for $title.'
+          : description.trim(),
+      triggerKeywords: triggerKeywords.trim(),
+      instructions: instructions.trim(),
+      compactInstructions: compactInstructions.trim(),
+      modeScope: modeScope,
+      frameworkFilter: frameworkFilter.trim().isEmpty ? 'all' : frameworkFilter.trim().toLowerCase(),
+      activation: activation,
+      source: existing?.source ?? source,
+      isEnabled: existing?.isEnabled ?? true,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    );
+    await AppDatabase.instance.upsertSkill(skill);
+    await reload();
+    return skill;
+  }
+
+  Future<AiSkill> duplicateAsCustom(AiSkill original) async {
+    final now = DateTime.now();
+    final customSlug = SkillManager.sanitizeSlug('${original.slug}-custom');
+    final copy = AiSkill(
+      id: 'skill_${customSlug}_${now.microsecondsSinceEpoch}',
+      slug: customSlug,
+      title: '${original.title} (Custom)',
+      description: original.description,
+      triggerKeywords: original.triggerKeywords,
+      instructions: original.instructions,
+      compactInstructions: original.compactInstructions,
+      modeScope: original.modeScope,
+      frameworkFilter: original.frameworkFilter,
+      activation: original.activation,
+      source: SkillSource.custom,
+      isEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    );
+    await AppDatabase.instance.upsertSkill(copy);
+    await reload();
+    return copy;
+  }
+
+  Future<void> deleteSkill(String id) async {
+    final nextPins = Set<String>.from(state.pinnedSkillIds)..remove(id);
+    state = state.copyWith(pinnedSkillIds: nextPins);
+    await AppDatabase.instance.deleteSkill(id);
+    await reload();
+  }
+
+  Future<AiSkill> importFromMarkdown(String raw) async {
+    final parsed = SkillManager.parseSkillMarkdown(
+      raw,
+      source: SkillSource.imported,
+    );
+    await AppDatabase.instance.upsertSkill(parsed);
+    await reload();
+    return parsed;
+  }
+
+  Future<AiSkill> importFromZipBytes(List<int> bytes) async {
+    final parsed = SkillManager.extractSkillFromZip(bytes);
+    await AppDatabase.instance.upsertSkill(parsed);
+    await reload();
+    return parsed;
+  }
+
+  Future<AiSkill> importFromUrl(String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.scheme.toLowerCase() != 'https' || uri.host.isEmpty) {
+      throw const FormatException('Please enter a valid HTTPS URL to a SKILL.md or .zip file.');
+    }
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 12),
+        receiveTimeout: const Duration(seconds: 20),
+        responseType: ResponseType.bytes,
+      ),
+    );
+    try {
+      final resp = await dio.get<List<int>>(uri.toString());
+      final data = resp.data ?? const <int>[];
+      if (data.isEmpty) {
+        throw const FormatException('Downloaded skill file was empty.');
+      }
+      final isZip = uri.path.toLowerCase().endsWith('.zip') ||
+          (data.length >= 2 && data[0] == 0x50 && data[1] == 0x4B);
+      if (isZip) {
+        return importFromZipBytes(data);
+      }
+      return importFromMarkdown(utf8.decode(data, allowMalformed: true));
+    } finally {
+      dio.close();
+    }
+  }
+
+  void toggleComposerPin(String skillId) {
+    final next = Set<String>.from(state.pinnedSkillIds);
+    if (!next.add(skillId)) {
+      next.remove(skillId);
+    }
+    state = state.copyWith(pinnedSkillIds: next);
+  }
+
+  void clearComposerPins() {
+    if (state.pinnedSkillIds.isEmpty) return;
+    state = state.copyWith(pinnedSkillIds: const {});
+  }
+}
+
 final buildsProvider = NotifierProvider<BuildsController, List<BuildRecord>>(
   BuildsController.new,
 );
@@ -944,6 +1157,67 @@ class WorkspaceState {
   }
 }
 
+({
+  String content,
+  MessageStatus status,
+  bool hasGeneratedFiles,
+})
+resolveStreamCompletion({
+  required bool isBuilder,
+  required String rawContent,
+  required int writtenFilesCount,
+  required bool recoveredCode,
+  required String? docsSubfolder,
+  required bool isStopped,
+  required String? effectiveError,
+  required int tokenCount,
+}) {
+  final trimmed = rawContent.trim();
+  final onlyEmptyFence = RegExp(r'^```[a-zA-Z0-9_+-]*\s*$').hasMatch(trimmed);
+  final hasVisibleText = trimmed.isNotEmpty && !onlyEmptyFence;
+  final hasGeneratedFiles = isBuilder && writtenFilesCount > 0;
+  final emptyNoOutput = !hasVisibleText && !hasGeneratedFiles;
+
+  final MessageStatus status;
+  if (effectiveError != null) {
+    status = MessageStatus.error;
+  } else if (isStopped) {
+    status = MessageStatus.stopped;
+  } else if (emptyNoOutput && tokenCount == 0) {
+    status = MessageStatus.error;
+  } else {
+    status = MessageStatus.complete;
+  }
+
+  final String content;
+  if (effectiveError != null && !hasVisibleText) {
+    content = effectiveError;
+  } else if (effectiveError != null) {
+    content = '$trimmed\n\n$effectiveError';
+  } else if (isBuilder && recoveredCode && hasGeneratedFiles) {
+    content =
+        'Created $writtenFilesCount project files in Documents/NimoAI/${docsSubfolder ?? "App"}.';
+  } else if (isBuilder && onlyEmptyFence && !recoveredCode && !hasGeneratedFiles) {
+    content =
+        'The model stopped before generating code files. Tap Retry to try again.';
+  } else if (emptyNoOutput && isStopped) {
+    content = isBuilder
+        ? 'Generation stopped before any files were created. Tap Retry to run again.'
+        : 'Generation stopped before any output was produced. Tap Retry to try again.';
+  } else if (emptyNoOutput) {
+    content =
+        'No response was generated by the model (0 tokens). Tap Retry or try another model.';
+  } else {
+    content = rawContent;
+  }
+
+  return (
+    content: content,
+    status: status,
+    hasGeneratedFiles: hasGeneratedFiles,
+  );
+}
+
 final workspaceProvider = NotifierProvider<WorkspaceController, WorkspaceState>(
   WorkspaceController.new,
 );
@@ -966,6 +1240,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   int _latestSeq = 0;
   int _tokenCounter = 0;
   bool _usingRemoteStream = false;
+  bool _stoppedByLoopDetector = false;
 
   Project? _streamingProject;
   List<ChatMessage> _streamingMessages = const [];
@@ -1084,6 +1359,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         ..reset()
         ..start();
       _firstTokenMs = null;
+      _stoppedByLoopDetector = false;
       _parser.reset();
       _loopDetector.reset();
       _appliedEditKeys.clear();
@@ -1718,6 +1994,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     _latestSeq = 0;
     _tokenCounter = 0;
     _firstTokenMs = null;
+    _stoppedByLoopDetector = false;
     _genStopwatch
       ..reset()
       ..start();
@@ -1758,6 +2035,31 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
     final profile = ref.read(deviceProfileProvider);
     final themeState = ref.read(themeProvider);
+    final skillsState = ref.read(skillsProvider);
+
+    SkillSelectionResult selectSkillsFor({
+      required DeviceRamTier ramTier,
+      required bool isRemote,
+    }) {
+      final res = SkillManager.selectSkillsForPrompt(
+        skills: skillsState.skills,
+        skillsEnabled: skillsState.enabled,
+        userPrompt: text,
+        isBuilder: isBuilder,
+        framework: project!.framework,
+        pinnedSkillIds: skillsState.pinnedSkillIds,
+        tier: ramTier,
+        isRemoteModel: isRemote,
+      );
+      if (res.appliedSkills.isNotEmpty) {
+        AppLogger.instance.info(
+          LogCategory.chat,
+          'Skills',
+          'Applied ${res.appliedSkills.length} skill(s): ${res.appliedSkills.map((s) => "/${s.slug}").join(", ")}',
+        );
+      }
+      return res;
+    }
 
     if (activeRemote != null) {
       final apiKey = await SecureVault().readCustomAiKey(activeRemote.id) ?? '';
@@ -1769,13 +2071,18 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         return;
       }
 
+      final skillSelection = selectSkillsFor(
+        ramTier: DeviceRamTier.highEnd12Gb,
+        isRemote: true,
+      );
+
       final prompt = isBuilder
           ? PromptBuilder.buildBuilderPrompt(
               tier: DeviceRamTier.highEnd12Gb,
               project: project,
               projectFiles: state.files,
               activeFilePath: state.activeFilePath,
-              userInstruction: text,
+              userInstruction: skillSelection.cleanedPrompt,
               accentHex: themeState.accentHex,
               matchTheme: state.matchThemeOnPreview,
               recentMessages: priorMessages,
@@ -1783,16 +2090,20 @@ class WorkspaceController extends Notifier<WorkspaceState> {
               memories: memories,
               memorySummary: project.memorySummary,
               memoryEnabled: memState.enabled,
+              alwaysSkills: skillSelection.alwaysSkills,
+              perTurnSkills: skillSelection.perTurnSkills,
             )
           : PromptBuilder.buildChatPrompt(
               recentMessages: priorMessages,
-              userMessage: text,
+              userMessage: skillSelection.cleanedPrompt,
               activeModelName: '${activeRemote.label} (${activeRemote.modelId})',
               isRemoteModel: true,
               tier: DeviceRamTier.highEnd12Gb,
               memories: memories,
               memorySummary: project.memorySummary,
               memoryEnabled: memState.enabled,
+              alwaysSkills: skillSelection.alwaysSkills,
+              perTurnSkills: skillSelection.perTurnSkills,
             );
 
       _usingRemoteStream = true;
@@ -1832,13 +2143,18 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       return;
     }
 
+    final localSkills = selectSkillsFor(
+      ramTier: profile.tier,
+      isRemote: false,
+    );
+
     final prompt = isBuilder
         ? PromptBuilder.buildBuilderPrompt(
             tier: profile.tier,
             project: project,
             projectFiles: state.files,
             activeFilePath: state.activeFilePath,
-            userInstruction: text,
+            userInstruction: localSkills.cleanedPrompt,
             accentHex: themeState.accentHex,
             matchTheme: state.matchThemeOnPreview,
             recentMessages: priorMessages,
@@ -1846,16 +2162,20 @@ class WorkspaceController extends Notifier<WorkspaceState> {
             memories: memories,
             memorySummary: project.memorySummary,
             memoryEnabled: memState.enabled,
+            alwaysSkills: localSkills.alwaysSkills,
+            perTurnSkills: localSkills.perTurnSkills,
           )
         : PromptBuilder.buildChatPrompt(
             recentMessages: priorMessages,
-            userMessage: text,
+            userMessage: localSkills.cleanedPrompt,
             activeModelName: activeModel.displayName,
             isRemoteModel: false,
             tier: profile.tier,
             memories: memories,
             memorySummary: project.memorySummary,
             memoryEnabled: memState.enabled,
+            alwaysSkills: localSkills.alwaysSkills,
+            perTurnSkills: localSkills.perTurnSkills,
           );
 
     AppLogger.instance.info(
@@ -1962,6 +2282,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       _firstTokenMs ??= _genStopwatch.elapsedMilliseconds;
       _pendingBatch.write(evt.token);
       if (_loopDetector.feed(evt.token)) {
+        _stoppedByLoopDetector = true;
         stopGeneration();
       }
     }
@@ -2048,13 +2369,24 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   Future<void> _completeStream({required bool isStopped, String? error}) async {
     _stopWatchdog?.cancel();
     _stopWatchdog = null;
+    final stoppedByLoop = _stoppedByLoopDetector;
+    _stoppedByLoopDetector = false;
+    final effectiveError = (error != null && error.trim().isNotEmpty)
+        ? error.trim()
+        : (stoppedByLoop
+              ? 'Generation paused automatically: repetitive output loop detected.'
+              : null);
     try {
       _genStopwatch.stop();
       final elapsedMs = _genStopwatch.elapsedMilliseconds;
       final firstTokenMs = _firstTokenMs;
 
-      if (error != null) {
-        AppLogger.instance.error(LogCategory.inference, 'TokenStream', error);
+      if (effectiveError != null) {
+        AppLogger.instance.error(
+          LogCategory.inference,
+          'TokenStream',
+          effectiveError,
+        );
       } else {
         AppLogger.instance.info(
           LogCategory.inference,
@@ -2081,11 +2413,19 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       if (!_streamingIsBuilder && msgId != null) {
         final finalMessages = sourceMessages.map((m) {
           if (m.id != msgId) return m;
+          final resolved = resolveStreamCompletion(
+            isBuilder: false,
+            rawContent: m.content,
+            writtenFilesCount: 0,
+            recoveredCode: false,
+            docsSubfolder: null,
+            isStopped: isStopped,
+            effectiveError: effectiveError,
+            tokenCount: _tokenCounter,
+          );
           return m.copyWith(
-            content: error != null && m.content.isEmpty ? error : m.content,
-            status: error != null
-                ? MessageStatus.error
-                : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
+            content: resolved.content,
+            status: resolved.status,
             responseTimeMs: elapsedMs,
             firstTokenMs: firstTokenMs,
             tokenCount: _tokenCounter > 0 ? _tokenCounter : null,
@@ -2120,7 +2460,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
             clearStreamingFile: true,
             clearStreamingSession: true,
           );
-          if (project != null && !isStopped) {
+          if (project != null && !isStopped && effectiveError == null) {
             ref.read(toastProvider.notifier).show(
               'Reply ready in "${project.name}"',
               kind: NimoToastKind.success,
@@ -2161,61 +2501,66 @@ class WorkspaceController extends Notifier<WorkspaceState> {
           }
         }
 
-        // Ensure Flutter projects always have valid package manifest & lint config
-        // if Dart files were generated without them.
-        if (project.type == ProjectType.flutter &&
-            workingFiles.keys.any((k) => k.endsWith('.dart'))) {
-          final pkgSlug = PromptBuilder.toDartPackageName(project.name);
-          workingFiles.putIfAbsent(
-            'pubspec.yaml',
-            () => _buildDefaultFlutterPubspec(pkgSlug, project.name),
-          );
-          workingFiles.putIfAbsent(
-            'analysis_options.yaml',
-            () => 'include: package:flutter_lints/flutter.yaml\n',
-          );
-          if (!writtenFiles.contains('pubspec.yaml')) {
-            writtenFiles.add('pubspec.yaml');
+        final hasGeneratedFiles = writtenFiles.isNotEmpty;
+        String? firstErrorMessage;
+
+        if (hasGeneratedFiles) {
+          // Ensure Flutter projects always have valid package manifest & lint config
+          // if Dart files were generated without them.
+          if (project.type == ProjectType.flutter &&
+              workingFiles.keys.any((k) => k.endsWith('.dart'))) {
+            final pkgSlug = PromptBuilder.toDartPackageName(project.name);
+            workingFiles.putIfAbsent(
+              'pubspec.yaml',
+              () => _buildDefaultFlutterPubspec(pkgSlug, project.name),
+            );
+            workingFiles.putIfAbsent(
+              'analysis_options.yaml',
+              () => 'include: package:flutter_lints/flutter.yaml\n',
+            );
+            if (!writtenFiles.contains('pubspec.yaml')) {
+              writtenFiles.add('pubspec.yaml');
+            }
           }
-        }
 
-        final existingReadme = workingFiles['README.md']?.trim() ?? '';
-        if (existingReadme.length < 80) {
-          workingFiles['README.md'] = _buildReadme(project, workingFiles);
-          if (!writtenFiles.contains('README.md')) {
-            writtenFiles.add('README.md');
+          final existingReadme = workingFiles['README.md']?.trim() ?? '';
+          if (existingReadme.length < 80) {
+            workingFiles['README.md'] = _buildReadme(project, workingFiles);
+            if (!writtenFiles.contains('README.md')) {
+              writtenFiles.add('README.md');
+            }
           }
-        }
 
-        activePath = _pickPreferredActiveFile(
-          workingFiles,
-          current: activePath,
-          framework: project.framework,
-        );
-
-        for (final entry in workingFiles.entries) {
-          await ProjectWorkspace.instance.writeSafeProjectFile(
-            projectId: project.id,
-            projectRoot: project.rootPath,
-            relativePath: entry.key,
-            content: entry.value,
-            checkpointMessageId: msgId,
+          activePath = _pickPreferredActiveFile(
+            workingFiles,
+            current: activePath,
+            framework: project.framework,
           );
+
+          for (final entry in workingFiles.entries) {
+            await ProjectWorkspace.instance.writeSafeProjectFile(
+              projectId: project.id,
+              projectRoot: project.rootPath,
+              relativePath: entry.key,
+              content: entry.value,
+              checkpointMessageId: msgId,
+            );
+          }
+
+          await ProjectWorkspace.instance.syncProjectToDocuments(
+            project: project,
+            files: workingFiles,
+            allProjects: state.projects,
+          );
+
+          // Run fast pre-flight static check
+          final issues = PreflightValidator.validate(
+            projectType: project.type,
+            files: workingFiles,
+            framework: project.framework,
+          );
+          firstErrorMessage = issues.where((i) => i.isError).firstOrNull?.message;
         }
-
-        await ProjectWorkspace.instance.syncProjectToDocuments(
-          project: project,
-          files: workingFiles,
-          allProjects: state.projects,
-        );
-
-        // Run fast pre-flight static check
-        final issues = PreflightValidator.validate(
-          projectType: project.type,
-          files: workingFiles,
-          framework: project.framework,
-        );
-        final firstError = issues.where((i) => i.isError).firstOrNull;
 
         final docsSubfolder = ProjectWorkspace.instance.documentsFolderNameFor(
           project,
@@ -2223,27 +2568,25 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         );
         final finalMessages = sourceMessages.map((m) {
           if (m.id != msgId) return m;
-          final trimmedContent = m.content.trim();
-          final onlyEmptyFence = RegExp(
-            r'^```[a-zA-Z0-9_+-]*\s*$',
-          ).hasMatch(trimmedContent);
-          final nextContent = error != null && trimmedContent.isEmpty
-              ? error
-              : (recoveredCode && writtenFiles.isNotEmpty
-                    ? 'Created ${writtenFiles.length} project files in Documents/NimoAI/$docsSubfolder.'
-                    : (onlyEmptyFence && !recoveredCode && writtenFiles.isEmpty
-                          ? 'The model stopped before generating code files. Tap Retry to try again.'
-                          : m.content));
+          final resolved = resolveStreamCompletion(
+            isBuilder: true,
+            rawContent: m.content,
+            writtenFilesCount: writtenFiles.length,
+            recoveredCode: recoveredCode,
+            docsSubfolder: docsSubfolder,
+            isStopped: isStopped,
+            effectiveError: effectiveError,
+            tokenCount: _tokenCounter,
+          );
           return m.copyWith(
-            content: nextContent,
+            content: resolved.content,
             writtenFiles: writtenFiles,
-            status: error != null
-                ? MessageStatus.error
-                : (isStopped ? MessageStatus.stopped : MessageStatus.complete),
+            status: resolved.status,
             responseTimeMs: elapsedMs,
             firstTokenMs: firstTokenMs,
             tokenCount: _tokenCounter > 0 ? _tokenCounter : null,
-            followUpChips: error == null && !isStopped
+            followUpChips:
+                resolved.status == MessageStatus.complete && hasGeneratedFiles
                 ? const [
                     'Add dark mode',
                     'Make buttons bigger',
@@ -2268,15 +2611,23 @@ class WorkspaceController extends Notifier<WorkspaceState> {
             projects: refreshedProjects,
             activeProject: touchedProject,
             messages: finalMessages,
-            files: workingFiles,
-            activeFilePath: activePath,
+            files: hasGeneratedFiles ? workingFiles : state.files,
+            activeFilePath: hasGeneratedFiles ? activePath : state.activeFilePath,
             isGenerating: false,
             clearStreamingFile: true,
             clearStreamingSession: true,
-            hasUnreadCode: workingFiles.isNotEmpty && state.activeTab != 1,
-            hasUnreadPreview: state.activeTab != 2,
-            previewVersion: state.previewVersion + 1,
-            previewError: firstError?.message,
+            hasUnreadCode: hasGeneratedFiles
+                ? (workingFiles.isNotEmpty && state.activeTab != 1)
+                : state.hasUnreadCode,
+            hasUnreadPreview: hasGeneratedFiles
+                ? (state.activeTab != 2)
+                : state.hasUnreadPreview,
+            previewVersion: hasGeneratedFiles
+                ? state.previewVersion + 1
+                : state.previewVersion,
+            previewError: hasGeneratedFiles
+                ? firstErrorMessage
+                : state.previewError,
           );
         } else {
           state = state.copyWith(
@@ -2285,7 +2636,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
             clearStreamingFile: true,
             clearStreamingSession: true,
           );
-          if (!isStopped) {
+          if (hasGeneratedFiles && !isStopped && effectiveError == null) {
             ref.read(toastProvider.notifier).show(
               'App files ready in "${project.name}"',
               kind: NimoToastKind.success,

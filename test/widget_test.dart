@@ -122,4 +122,45 @@ void main() {
     expect(find.text('On-Device AI Memory'), findsOneWidget);
     expect(find.text('Add a durable rule or preference'), findsOneWidget);
   });
+
+  testWidgets(
+    'Drawer opens AI Skills sheet and opens New Custom Skill editor and composer slash menu',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(const ProviderScope(child: NimoAiApp()));
+      await tester.pumpAndSettle();
+
+      // Open composer '/' autocomplete and verify Create Custom Skill shortcut
+      final inputField = find.byType(TextField).last;
+      await tester.enterText(inputField, '/');
+      await tester.pump();
+      expect(find.text('Create Custom Skill'), findsOneWidget);
+      await tester.enterText(inputField, '');
+      await tester.pump();
+
+      // Open AI Skills from Drawer -> Settings
+      await tester.tap(find.byTooltip('Menu'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('AI Skills'));
+      await tester.tap(find.text('AI Skills'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('AI Skills'), findsWidgets);
+      expect(find.text('New Skill'), findsOneWidget);
+      expect(find.text('Import SKILL.md'), findsOneWidget);
+
+      await tester.tap(find.text('New Skill'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('New Custom Skill'), findsOneWidget);
+      expect(find.text('Design Style'), findsOneWidget);
+      expect(find.text('Save Skill'), findsOneWidget);
+    },
+  );
 }

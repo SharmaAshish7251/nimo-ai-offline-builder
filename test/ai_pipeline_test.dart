@@ -544,4 +544,84 @@ const x = 2;
       );
     });
   });
+
+  group('resolveStreamCompletion stop & empty-response guards', () {
+    test('system thermal/timeout abort does not masquerade as user stop or fabricate files', () {
+      final res = resolveStreamCompletion(
+        isBuilder: true,
+        rawContent: '',
+        writtenFilesCount: 0,
+        recoveredCode: false,
+        docsSubfolder: 'NimoAI_Counter',
+        isStopped: true,
+        effectiveError:
+            'Paused automatically: device reached critical temperature.',
+        tokenCount: 0,
+      );
+      expect(res.status, MessageStatus.error);
+      expect(res.hasGeneratedFiles, isFalse);
+      expect(res.content, contains('critical temperature'));
+    });
+
+    test('user stop with 0 files returns clear stop notice without fake files', () {
+      final res = resolveStreamCompletion(
+        isBuilder: true,
+        rawContent: '',
+        writtenFilesCount: 0,
+        recoveredCode: false,
+        docsSubfolder: 'NimoAI_Counter',
+        isStopped: true,
+        effectiveError: null,
+        tokenCount: 0,
+      );
+      expect(res.status, MessageStatus.stopped);
+      expect(res.hasGeneratedFiles, isFalse);
+      expect(res.content, contains('before any files were created'));
+    });
+
+    test('0-token completion never leaves a blank builder or chat bubble', () {
+      final builderRes = resolveStreamCompletion(
+        isBuilder: true,
+        rawContent: '',
+        writtenFilesCount: 0,
+        recoveredCode: false,
+        docsSubfolder: 'NimoAI_Counter',
+        isStopped: false,
+        effectiveError: null,
+        tokenCount: 0,
+      );
+      expect(builderRes.status, MessageStatus.error);
+      expect(builderRes.hasGeneratedFiles, isFalse);
+      expect(builderRes.content, contains('0 tokens'));
+
+      final chatRes = resolveStreamCompletion(
+        isBuilder: false,
+        rawContent: '',
+        writtenFilesCount: 0,
+        recoveredCode: false,
+        docsSubfolder: null,
+        isStopped: false,
+        effectiveError: null,
+        tokenCount: 0,
+      );
+      expect(chatRes.status, MessageStatus.error);
+      expect(chatRes.content, contains('0 tokens'));
+    });
+
+    test('partial builder stop after files were generated preserves files and stopped status', () {
+      final res = resolveStreamCompletion(
+        isBuilder: true,
+        rawContent: 'Started writing your counter app.',
+        writtenFilesCount: 2,
+        recoveredCode: false,
+        docsSubfolder: 'NimoAI_Counter',
+        isStopped: true,
+        effectiveError: null,
+        tokenCount: 180,
+      );
+      expect(res.status, MessageStatus.stopped);
+      expect(res.hasGeneratedFiles, isTrue);
+      expect(res.content, 'Started writing your counter app.');
+    });
+  });
 }

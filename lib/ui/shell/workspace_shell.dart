@@ -13,6 +13,7 @@ import '../sheets/history_cleaner_screens.dart';
 import '../sheets/integrations_sheet.dart';
 import '../sheets/memory_manager_sheet.dart';
 import '../sheets/model_manager_sheet.dart';
+import '../sheets/skills_manager_sheet.dart';
 import '../tabs/chat_tab.dart';
 import '../tabs/code_tab.dart';
 import '../tabs/preview_tab.dart';
@@ -865,6 +866,18 @@ class _AppDrawerState extends ConsumerState<_AppDrawer> {
                             onTap: () {
                               Navigator.of(context).pop();
                               showMemoryManagerSheet(context, ref);
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const FaIcon(
+                              FontAwesomeIcons.wandMagicSparkles,
+                              size: 15,
+                            ),
+                            title: const Text('AI Skills'),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              showSkillsManagerSheet(context, ref);
                             },
                           ),
                           ListTile(

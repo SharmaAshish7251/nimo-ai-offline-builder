@@ -86,6 +86,26 @@ class NativeBridge {
     } catch (_) {}
   }
 
+  Future<({String name, List<int> bytes})?> pickSkillFile() async {
+    try {
+      final res = await _method.invokeMapMethod<String, dynamic>('pickSkillFile');
+      if (res == null) return null;
+      final name = (res['name'] as String?) ?? 'SKILL.md';
+      final rawBytes = res['bytes'];
+      if (rawBytes is Uint8List) {
+        return (name: name, bytes: rawBytes);
+      }
+      if (rawBytes is List) {
+        return (name: name, bytes: rawBytes.cast<int>());
+      }
+      return null;
+    } on PlatformException catch (e) {
+      throw FormatException(e.message ?? 'Could not open skill file.');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> openAppBackgroundSettings() async {
     try {
       return await _method.invokeMethod<bool>('openAppBackgroundSettings') ??

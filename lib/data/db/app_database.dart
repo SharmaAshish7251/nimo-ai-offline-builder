@@ -2,6 +2,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../catalog/skill_catalog.dart';
 import '../models/entities.dart';
 
 class AppDatabase {
@@ -16,7 +17,7 @@ class AppDatabase {
     final dbPath = p.join(docsDir.path, 'nimo_ai.db');
     _db = await openDatabase(
       dbPath,
-      version: 7,
+      version: 8,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -147,6 +148,28 @@ class AppDatabase {
     await db.execute(
       'CREATE INDEX idx_memories_scope_project ON memories (scope, project_id, updated_at)',
     );
+
+    await db.execute('''
+      CREATE TABLE skills (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        trigger_keywords TEXT NOT NULL DEFAULT '',
+        instructions TEXT NOT NULL,
+        compact_instructions TEXT NOT NULL DEFAULT '',
+        mode_scope TEXT NOT NULL DEFAULT 'builder',
+        framework_filter TEXT NOT NULL DEFAULT 'all',
+        activation TEXT NOT NULL DEFAULT 'auto',
+        source TEXT NOT NULL DEFAULT 'custom',
+        is_enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX idx_skills_enabled_activation ON skills (is_enabled, activation, updated_at)',
+    );
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -232,6 +255,33 @@ class AppDatabase {
         )
         ''',
         'CREATE INDEX IF NOT EXISTS idx_memories_scope_project ON memories (scope, project_id, updated_at)',
+      ]) {
+        try {
+          await db.execute(sql);
+        } catch (_) {}
+      }
+    }
+    if (oldVersion < 8) {
+      for (final sql in const [
+        '''
+        CREATE TABLE IF NOT EXISTS skills (
+          id TEXT PRIMARY KEY,
+          slug TEXT NOT NULL,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL,
+          trigger_keywords TEXT NOT NULL DEFAULT '',
+          instructions TEXT NOT NULL,
+          compact_instructions TEXT NOT NULL DEFAULT '',
+          mode_scope TEXT NOT NULL DEFAULT 'builder',
+          framework_filter TEXT NOT NULL DEFAULT 'all',
+          activation TEXT NOT NULL DEFAULT 'auto',
+          source TEXT NOT NULL DEFAULT 'custom',
+          is_enabled INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )
+        ''',
+        'CREATE INDEX IF NOT EXISTS idx_skills_enabled_activation ON skills (is_enabled, activation, updated_at)',
       ]) {
         try {
           await db.execute(sql);
@@ -641,6 +691,79 @@ class AppDatabase {
       bytes += ((r['memory_summary'] as String?)?.length ?? 0);
     }
     return bytes;
+  }
+
+  Future<void> seedBuiltinSkillsIfEmpty() async {
+    final db = await database;
+    final count = Sqflite.firstIntValue(
+      await db.rawQuery('SELECT COUNT(*) FROM skills'),
+    );
+    if ((count ?? 0) > 0) return;
+    for (final skill in SkillCatalog.builtinSkills()) {
+      await upsertSkill(skill);
+    }
+  }
+
+  Future<List<AiSkill>> listSkills() async {
+    final db = await database;
+    final rows = await db.query(
+      'skills',
+      orderBy: 'is_enabled DESC, source DESC, updated_at DESC',
+    );
+    return rows.map(_mapSkill).toList();
+  }
+
+  Future<void> upsertSkill(AiSkill skill) async {
+    final db = await database;
+    await db.insert('skills', {
+      'id': skill.id,
+      'slug': skill.slug,
+      'title': skill.title,
+      'description': skill.description,
+      'trigger_keywords': skill.triggerKeywords,
+      'instructions': skill.instructions,
+      'compact_instructions': skill.compactInstructions,
+      'mode_scope': skill.modeScope.name,
+      'framework_filter': skill.frameworkFilter,
+      'activation': skill.activation.name,
+      'source': skill.source.name,
+      'is_enabled': skill.isEnabled ? 1 : 0,
+      'created_at': skill.createdAt.millisecondsSinceEpoch,
+      'updated_at': skill.updatedAt.millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteSkill(String id) async {
+    final db = await database;
+    await db.delete('skills', where: 'id = ?', whereArgs: [id]);
+  }
+
+  AiSkill _mapSkill(Map<String, Object?> r) {
+    return AiSkill(
+      id: r['id'] as String,
+      slug: r['slug'] as String,
+      title: r['title'] as String,
+      description: r['description'] as String,
+      triggerKeywords: (r['trigger_keywords'] as String?) ?? '',
+      instructions: r['instructions'] as String,
+      compactInstructions: (r['compact_instructions'] as String?) ?? '',
+      modeScope: SkillModeScope.values.firstWhere(
+        (e) => e.name == r['mode_scope'],
+        orElse: () => SkillModeScope.builder,
+      ),
+      frameworkFilter: (r['framework_filter'] as String?) ?? 'all',
+      activation: SkillActivation.values.firstWhere(
+        (e) => e.name == r['activation'],
+        orElse: () => SkillActivation.auto,
+      ),
+      source: SkillSource.values.firstWhere(
+        (e) => e.name == r['source'],
+        orElse: () => SkillSource.custom,
+      ),
+      isEnabled: (r['is_enabled'] as int? ?? 1) == 1,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(r['updated_at'] as int),
+    );
   }
 
   Future<List<BuildRecord>> listBuilds() async {

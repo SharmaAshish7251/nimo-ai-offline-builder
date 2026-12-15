@@ -15,6 +15,7 @@ import '../../core/services/notifications_service.dart';
 import '../../data/catalog/model_catalog.dart';
 import '../../data/models/entities.dart';
 import '../../state/app_providers.dart';
+import '../sheets/skills_manager_sheet.dart';
 import '../widgets/markdown_message_view.dart';
 import '../widgets/milestone_card.dart';
 import '../widgets/nimo_popups.dart';
@@ -45,11 +46,31 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   final ScrollController _scrollController = ScrollController();
   final SpeechToText _speech = SpeechToText();
   bool _isListening = false;
+  String? _slashQuery;
   static const _backgroundGuidanceSeenKey = 'nimo_background_guidance_seen';
   static const _mediaPermissionAskedKey = 'nimo_media_permission_asked';
 
   @override
+  void initState() {
+    super.initState();
+    _inputController.addListener(_onInputTextChanged);
+  }
+
+  void _onInputTextChanged() {
+    final text = _inputController.text;
+    final trimmedLeft = text.trimLeft();
+    String? nextQuery;
+    if (trimmedLeft.startsWith('/') && !trimmedLeft.contains(' ')) {
+      nextQuery = trimmedLeft.substring(1).toLowerCase();
+    }
+    if (nextQuery != _slashQuery) {
+      setState(() => _slashQuery = nextQuery);
+    }
+  }
+
+  @override
   void dispose() {
+    _inputController.removeListener(_onInputTextChanged);
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -619,119 +640,331 @@ class _ChatTabState extends ConsumerState<ChatTab> {
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(22),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 2, 6, 4),
-                      child: Row(
-                        children: [
-                          FaIcon(
-                            ws.workspaceSection == WorkspaceSection.builder
-                                ? FontAwesomeIcons.hammer
-                                : FontAwesomeIcons.comments,
-                            size: 11,
-                            color: scheme.primary,
+              child: Builder(
+                builder: (context) {
+                  final skillsState = ref.watch(skillsProvider);
+                  final isBuilderSection =
+                      ws.workspaceSection == WorkspaceSection.builder;
+                  final enabledSkills = skillsState.skills.where((s) {
+                    if (!s.isEnabled) return false;
+                    if (s.modeScope == SkillModeScope.both) return true;
+                    return isBuilderSection
+                        ? s.modeScope == SkillModeScope.builder
+                        : s.modeScope == SkillModeScope.chat;
+                  }).toList();
+                  final slashMatches = _slashQuery == null
+                      ? const <AiSkill>[]
+                      : enabledSkills
+                            .where(
+                              (s) =>
+                                  _slashQuery!.isEmpty ||
+                                  s.slug.toLowerCase().contains(_slashQuery!) ||
+                                  s.title.toLowerCase().contains(_slashQuery!),
+                            )
+                            .take(4)
+                            .toList();
+                  final pinnedSkills = skillsState.pinnedSkills;
+
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_slashQuery != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(18),
+                            child: Material(
+                              color: scheme.surfaceContainerHigh,
+                              child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                              for (final s in slashMatches)
+                                ListTile(
+                                  dense: true,
+                                  leading: FaIcon(
+                                    FontAwesomeIcons.wandMagicSparkles,
+                                    size: 13,
+                                    color: scheme.primary,
+                                  ),
+                                  title: Text(
+                                    '/${s.slug}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    s.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  onTap: () {
+                                    if (!skillsState.pinnedSkillIds
+                                        .contains(s.id)) {
+                                      ref
+                                          .read(skillsProvider.notifier)
+                                          .toggleComposerPin(s.id);
+                                    }
+                                    _inputController.clear();
+                                  },
+                                ),
+                              ListTile(
+                                dense: true,
+                                leading: FaIcon(
+                                  FontAwesomeIcons.plus,
+                                  size: 13,
+                                  color: scheme.primary,
+                                ),
+                                title: Text(
+                                  'Create Custom Skill',
+                                  style: TextStyle(
+                                    color: scheme.primary,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                onTap: () async {
+                                  _inputController.clear();
+                                  final created =
+                                      await showCustomSkillEditorSheet(
+                                        context,
+                                        ref,
+                                      );
+                                  if (created != null && mounted) {
+                                    ref
+                                        .read(skillsProvider.notifier)
+                                        .toggleComposerPin(created.id);
+                                  }
+                                },
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              ws.workspaceSection == WorkspaceSection.builder
-                                  ? (activeCustom != null
-                                        ? 'Builder • ${activeCustom.label}'
-                                        : 'Builder • Creates offline app files')
-                                  : (activeCustom != null
-                                        ? 'Chats • ${activeCustom.label}'
-                                        : 'Chats • General offline Q&A (no code context)'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          onPressed:
-                              ws.isGeneratingInCurrentProject ? null : _toggleMic,
-                          tooltip: 'Voice input',
-                          icon: FaIcon(
-                            _isListening
-                                ? FontAwesomeIcons.microphoneLines
-                                : FontAwesomeIcons.microphone,
-                            size: 16,
-                            color: _isListening
-                                ? scheme.error
-                                : scheme.onSurfaceVariant,
-                          ),
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(22),
                         ),
-                        Expanded(
-                          child: TextField(
-                            controller: _inputController,
-                            minLines: 1,
-                            maxLines: 4,
-                            textInputAction: TextInputAction.send,
-                            onSubmitted: (_) {
-                              if (!ws.isGeneratingInCurrentProject) _submit();
-                            },
-                            decoration: InputDecoration(
-                              hintText:
-                                  ws.assistantMode == AssistantMode.builder
-                                  ? strings.inputHint
-                                  : strings.chatInputHint,
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              filled: false,
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 8,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(8, 2, 6, 4),
+                              child: Row(
+                                children: [
+                                  FaIcon(
+                                    isBuilderSection
+                                        ? FontAwesomeIcons.hammer
+                                        : FontAwesomeIcons.comments,
+                                    size: 11,
+                                    color: scheme.primary,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      isBuilderSection
+                                          ? (activeCustom != null
+                                                ? 'Builder • ${activeCustom.label}'
+                                                : 'Builder • Creates offline app files')
+                                          : (activeCustom != null
+                                                ? 'Chats • ${activeCustom.label}'
+                                                : 'Chats • General offline Q&A (no code context)'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall
+                                          ?.copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(10),
+                                    onTap: () =>
+                                        showSkillsManagerSheet(context, ref),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: scheme.surfaceContainerLowest
+                                            .withValues(alpha: 0.55),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          FaIcon(
+                                            FontAwesomeIcons.wandMagicSparkles,
+                                            size: 10,
+                                            color: skillsState.enabled
+                                                ? scheme.primary
+                                                : scheme.onSurfaceVariant,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            pinnedSkills.isEmpty
+                                                ? '+ Skill'
+                                                : 'Skills (${pinnedSkills.length})',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .labelSmall
+                                                ?.copyWith(
+                                                  color: skillsState.enabled
+                                                      ? scheme.primary
+                                                      : scheme.onSurfaceVariant,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        if (ws.isGeneratingInCurrentProject)
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: scheme.error,
-                              foregroundColor: scheme.onError,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 10,
+                            if (pinnedSkills.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(6, 0, 6, 4),
+                                child: SizedBox(
+                                  height: 28,
+                                  child: ListView(
+                                    scrollDirection: Axis.horizontal,
+                                    children: pinnedSkills.map((s) {
+                                      return Container(
+                                        margin: const EdgeInsets.only(right: 6),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: scheme.primaryContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              '/${s.slug}',
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .labelSmall
+                                                  ?.copyWith(
+                                                    color: scheme
+                                                        .onPrimaryContainer,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                            ),
+                                            const SizedBox(width: 5),
+                                            GestureDetector(
+                                              onTap: () => ref
+                                                  .read(skillsProvider.notifier)
+                                                  .toggleComposerPin(s.id),
+                                              child: FaIcon(
+                                                FontAwesomeIcons.xmark,
+                                                size: 10,
+                                                color:
+                                                    scheme.onPrimaryContainer,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    }).toList(),
+                                  ),
+                                ),
                               ),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: ws.isGeneratingInCurrentProject
+                                      ? null
+                                      : _toggleMic,
+                                  tooltip: 'Voice input',
+                                  icon: FaIcon(
+                                    _isListening
+                                        ? FontAwesomeIcons.microphoneLines
+                                        : FontAwesomeIcons.microphone,
+                                    size: 16,
+                                    color: _isListening
+                                        ? scheme.error
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _inputController,
+                                    minLines: 1,
+                                    maxLines: 4,
+                                    textInputAction: TextInputAction.send,
+                                    onSubmitted: (_) {
+                                      if (!ws.isGeneratingInCurrentProject) {
+                                        _submit();
+                                      }
+                                    },
+                                    decoration: InputDecoration(
+                                      hintText:
+                                          ws.assistantMode ==
+                                              AssistantMode.builder
+                                          ? strings.inputHint
+                                          : strings.chatInputHint,
+                                      border: InputBorder.none,
+                                      enabledBorder: InputBorder.none,
+                                      focusedBorder: InputBorder.none,
+                                      filled: false,
+                                      isDense: true,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 8,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                if (ws.isGeneratingInCurrentProject)
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: scheme.error,
+                                      foregroundColor: scheme.onError,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                    ),
+                                    onPressed: () => ref
+                                        .read(workspaceProvider.notifier)
+                                        .stopGeneration(),
+                                    icon: const FaIcon(
+                                      FontAwesomeIcons.stop,
+                                      size: 12,
+                                    ),
+                                    label: Text(strings.stop),
+                                  )
+                                else
+                                  IconButton.filled(
+                                    onPressed: _submit,
+                                    tooltip: strings.send,
+                                    icon: const FaIcon(
+                                      FontAwesomeIcons.paperPlane,
+                                      size: 14,
+                                    ),
+                                  ),
+                              ],
                             ),
-                            onPressed: () => ref
-                                .read(workspaceProvider.notifier)
-                                .stopGeneration(),
-                            icon: const FaIcon(FontAwesomeIcons.stop, size: 12),
-                            label: Text(strings.stop),
-                          )
-                        else
-                          IconButton.filled(
-                            onPressed: _submit,
-                            tooltip: strings.send,
-                            icon: const FaIcon(
-                              FontAwesomeIcons.paperPlane,
-                              size: 14,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -1271,8 +1504,10 @@ class _MessageBubble extends StatelessWidget {
 
     if (!isStreamingLast && message.status == MessageStatus.complete) {
       steps.add(const MilestoneStep(label: 'App ready!', isDone: true));
-    } else if (message.status == MessageStatus.stopped) {
+    } else if (!isStreamingLast && message.status == MessageStatus.stopped) {
       steps.add(const MilestoneStep(label: 'Stopped by user', isDone: true));
+    } else if (!isStreamingLast && message.status == MessageStatus.error) {
+      steps.add(const MilestoneStep(label: 'Paused with error', isDone: true));
     }
     return steps;
   }
